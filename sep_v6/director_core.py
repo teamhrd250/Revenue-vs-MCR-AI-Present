@@ -91,14 +91,18 @@ def table_metrics(s, keys, years):
     return {y:{k:records[k][i] for k in keys} for i,y in enumerate(years)}
 def load_unified(w):
     required=["PANDUAN","FINANCIAL","RKAP","SDM","BU_COST","PROJECT","CASH_FLOW","EWS","RKAP_2027","ACTION_PLAN"]
-    if not all(n in w.sheetnames for n in required): raise ValueError("Template SEP V6.1 kurang sheet: "+", ".join(n for n in required if n not in w.sheetnames))
-    if w["PANDUAN"]["B5"].value!="SEP_V6.1_INPUT_V1": raise ValueError("Versi template tidak dikenali.")
+    if not all(n in w.sheetnames for n in required): raise ValueError("Template SEP kurang sheet: "+", ".join(n for n in required if n not in w.sheetnames))
+    version=w["PANDUAN"]["B5"].value
+    if version not in ["SEP_V6.1_INPUT_V1","SEP_V6.2_INPUT_V2"]: raise ValueError("Versi template tidak dikenali.")
+    ytd=version=="SEP_V6.2_INPUT_V2"
     ys=list(range(2020,2027)); fs=w["FINANCIAL"]; ps=w["RKAP"]
     expected=["Audited"]*5+["In-house","Forecast"]
     if [fs.cell(5,3+i).value for i in range(7)]!=expected:
         raise ValueError("Status periode FINANCIAL berubah; gunakan Audited 2020–24, In-house 2025 dan Forecast 2026.")
-    f=table_metrics(fs,UNIFIED_FIN_KEYS,ys)
-    p=table_metrics(ps,UNIFIED_RKAP_KEYS,ys[:-1])
+    if ytd and (fs["J5"].value!="Actual YTD Jan-Okt" or ps["I5"].value!="RKAP YTD Jan-Okt"):
+        raise ValueError("Status actual/RKAP 2026 YTD tidak sesuai template.")
+    f=table_metrics(fs,UNIFIED_FIN_KEYS,ys+(["2026 YTD"] if ytd else []))
+    p=table_metrics(ps,UNIFIED_RKAP_KEYS,ys[:-1]+([2026] if ytd else []))
     a=[]; b=[]; notes=[]
     for y in ys[:-1]:
         d=f[y].copy()
@@ -110,6 +114,19 @@ def load_unified(w):
         a.append(derived(d))
         q=p[y].copy(); q.update(Year=y,Status="RKAP",**{"Net Profit":q["Profit Before Tax"]+q["Income Tax"],"Operating Expenses":q["Gross Profit"]-q["EBIT"],"Non-operating Net":q["Profit Before Tax"]-q["EBIT"]})
         b.append(derived(q))
+    if ytd:
+        d=f["2026 YTD"].copy()
+        if not math.isfinite(d["Revenue"]) or not math.isfinite(d["Net Profit"]):
+            raise ValueError("FINANCIAL: Revenue dan Net Profit aktual YTD 2026 wajib diisi.")
+        d.update(Year=2026,Status="Actual YTD Jan-Okt",EBITDA=d["EBIT"]+d["Depreciation"])
+        for label,check in [("Revenue vs segments",d["Revenue"]-sum(d[k] for k in SEGMENTS)),("Gross Profit",d["Revenue"]-d["COGS"]-d["Gross Profit"]),("Neraca",d["Total Assets"]-d["Total Liabilities"]-d["Equity"]),("Net Profit",d["Profit Before Tax"]+d["Income Tax"]-d["Net Profit"])]:
+            if not math.isfinite(check) or abs(check)>1: notes.append(f"2026 YTD: {label} belum lengkap / selisih (Rp juta: {check:.2f}).")
+        a.append(derived(d))
+        q=p[2026].copy()
+        q.update(Year=2026,Status="RKAP YTD Jan-Okt",**{"Net Profit":q["Profit Before Tax"]+q["Income Tax"],"Operating Expenses":q["Gross Profit"]-q["EBIT"],"Non-operating Net":q["Profit Before Tax"]-q["EBIT"]})
+        b.append(derived(q))
+        notes.append("Actual 2026 = Januari–Oktober (IS per 31 Oktober); FY historis tidak setara periode. RKAP YTD harus diinput sesuai anggaran Januari–Oktober, bukan pro-rata FY atau forecast.")
+        notes.append("COGS 2026 YTD menggabungkan HPP, diskon penjualan dan overhead sesuai IS. Depresiasi terpisah, OCI, BU, neraca dan arus kas tidak tersedia pada IS; jangan gunakan forecast untuk mengisi actual.")
     forecast=f[2026].copy()
     forecast={k:forecast[k] for k in IS_ROWS}
     forecast.update(Year=2026,Status="Forecast",EBITDA=float("nan"))
