@@ -48,7 +48,7 @@ RULES=[
 ]
 SCENARIOS=["Conservative","Base","Aggressive"]
 def initial(a,forecast):
-    years=list(a.index)+[2026]
+    years=sorted(set(a.index)|{2026})
     base=forecast or a.loc[2025].to_dict()
     gm=num(base.get("Gross Profit Margin")); other=num(base.get("Non-operating Net"))
     if not math.isfinite(gm): gm=30.
@@ -171,11 +171,12 @@ def hc_calc(h,a):
         direct=nonneg(r[HC_NUM[1]]); indirect=nonneg(r[HC_NUM[2]])
         cost=direct+indirect
         if y in a.index:
-            rev=num(a.loc[y,"Revenue"]); gp=num(a.loc[y,"Gross Profit"]); period=12
+            rev=num(a.loc[y,"Revenue"]); gp=num(a.loc[y,"Gross Profit"]); period=10 if y==2026 else 12
+            if y==2026 and num(r["Bulan YTD"])!=10: hc=cost=NAN
         else:
             period=num(r["Bulan YTD"]); valid=period.is_integer() and 1<=period<=12
             rev=nonneg(r[HC_NUM[3]]) if valid else NAN; gp=num(r[HC_NUM[4]]) if valid else NAN
-        output.append({"Year":y,"Bulan":period,"Basis":"FY aktual" if y in a.index else "Manual YTD","Revenue":rev,"Gross Profit":gp,"Rata-rata HC":hc,"Biaya SDM":cost,"RPE":safe(rev,hc),"MCR %":pct(cost,rev),"GP per HC":safe(gp,hc),"Cost per HC":safe(cost,hc)})
+        output.append({"Year":y,"Bulan":period,"Basis":("YTD Jan-Okt" if y==2026 else "FY aktual") if y in a.index else "Manual YTD","Revenue":rev,"Gross Profit":gp,"Rata-rata HC":hc,"Biaya SDM":cost,"RPE":safe(rev,hc),"MCR %":pct(cost,rev),"GP per HC":safe(gp,hc),"Cost per HC":safe(cost,hc)})
     return pd.DataFrame(output).set_index("Year")
 def bu_calc(f,a):
     rows=[]
@@ -200,10 +201,12 @@ def cash_calc(f,a):
         y=int(r.Year)
         opening=num(a.loc[y-1,"Cash"]) if y-1 in a.index else num(r["Kas awal manual"])
         reported=num(a.loc[y,"Cash"]) if y in a.index else num(r["Kas akhir manual"])
+        if y==2026 and not math.isfinite(reported): reported=num(r["Kas akhir manual"])
         if y not in a.index and not (num(r["Bulan YTD"]).is_integer() and 1<=num(r["Bulan YTD"])<=12): reported=NAN
         cfo,cfi,cff,other,capex=[num(r[k]) for k in CF_NUM[:5]]
+        if y==2026 and y in a.index and num(r["Bulan YTD"])!=10: cfo=cfi=cff=other=capex=NAN; reported=num(a.loc[y,"Cash"])
         movement=cfo+cfi+cff+other; calculated=opening+movement
-        rows.append({"Year":y,"Basis":"FY aktual" if y in a.index else "Manual YTD","Bulan":12 if y in a.index else num(r["Bulan YTD"]),"Kas awal":opening,"CFO":cfo,"CFI":cfi,"CFF":cff,"FX / lainnya":other,"Perubahan kas":movement,"Kas akhir hitung":calculated,"Kas akhir FS/manual":reported,"Selisih cek":calculated-reported,"FCF":cfo-nonneg(capex)})
+        rows.append({"Year":y,"Basis":("YTD Jan-Okt" if y==2026 else "FY aktual") if y in a.index else "Manual YTD","Bulan":(10 if y==2026 else 12) if y in a.index else num(r["Bulan YTD"]),"Kas awal":opening,"CFO":cfo,"CFI":cfi,"CFF":cff,"FX / lainnya":other,"Perubahan kas":movement,"Kas akhir hitung":calculated,"Kas akhir FS/manual":reported,"Selisih cek":calculated-reported,"FCF":cfo-nonneg(capex)})
     return pd.DataFrame(rows).set_index("Year")
 def scenarios(f,base):
     rows=[]
@@ -266,7 +269,7 @@ def display(df, money_cols=(), pct_cols=()):
 def graph(df,fields,title,unit="Rp miliar"):
     t=df[fields].apply(pd.to_numeric,errors="coerce")
     if unit=="Rp miliar": t=t/1000
-    t.index=t.index.astype(str); t.index.name="Periode"
+    t.index=t.index.astype(str).map(lambda x:"2026 YTD" if x=="2026" else x); t.index.name="Periode"
     long=t.reset_index().melt(id_vars="Periode",var_name="Indikator",value_name="Nilai").dropna()
     if long.empty: st.info("Data belum tersedia untuk grafik ini."); return
     fig=px.bar(long,x="Periode",y="Nilai",color="Indikator",barmode="group",text_auto=".2f")
@@ -283,10 +286,10 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
             edit("hc",templates["hc"])
         h=hc_calc(data["hc"],a); r=h.loc[current]
         for c,k,v in zip(st.columns(4),["RPE","MCR","Rata-rata headcount","Biaya SDM"],[money(r.RPE),percent(r["MCR %"]),f"{r['Rata-rata HC']:.1f}" if math.isfinite(r["Rata-rata HC"]) else "—",money(r["Biaya SDM"])]): c.metric(k,v)
-        graph(h.loc[2023:2025],["RPE","GP per HC","Cost per HC"],"Produktivitas per karyawan")
-        graph(h.loc[2023:2025],["MCR %"],"Manpower cost ratio","%")
+        graph(h.loc[2023:],["RPE","GP per HC","Cost per HC"],"Produktivitas per karyawan")
+        graph(h.loc[2023:],["MCR %"],"Manpower cost ratio","%")
         display(h,["Revenue","Gross Profit","Biaya SDM","RPE","GP per HC","Cost per HC"],["MCR %"])
-        st.caption("2026 manual YTD ditampilkan terpisah dari grafik full-year; masukkan bulan, revenue, gross profit dan HC/cost dengan cutoff sama. Tidak menggunakan forecast sebagai actual.")
+        st.caption("2026 adalah YTD Jan–Okt (10 bulan); HC dan biaya harus sesuai cutoff. Revenue/GP 2026 dari FINANCIAL jika tersedia. Perbandingan RPE nominal dengan FY tidak setara periode.")
     elif menu=="BU & project profitability":
         st.subheader("Business unit profitability")
         st.caption("Revenue BU bersumber dari financial statement. HPP dan alokasi beban usaha diinput manual; profit proyek merupakan kontribusi sebelum pajak/biaya korporat yang tidak dialokasikan.")
@@ -296,7 +299,7 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         graph(u,["Revenue","Gross Profit","Operating contribution"],f"BU profitability {current}")
         unit=st.selectbox("Tren profitabilitas BU",SEGMENTS,key="strategy_bu_trend")
         trend=v[(v.BU==unit)&(v.Year>=2023)].set_index("Year")
-        graph(trend,["Revenue","Gross Profit","Operating contribution"],f"Tren tahunan {unit}")
+        graph(trend,["Revenue","Gross Profit","Operating contribution"],f"Tren {unit} (2026 YTD jika tersedia)")
         for col,actual in [("Revenue","Revenue"),("HPP","COGS"),("Alokasi beban usaha","Operating Expenses")]:
             total=u[col].sum(min_count=len(SEGMENTS)); diff=total-num(a.loc[current,actual])
             st.write(f"Rekonsiliasi {col} vs konsolidasi: **{money(diff)}**"+(" (belum lengkap)" if not math.isfinite(diff) else " (selisih alokasi)"))
@@ -304,6 +307,11 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         if not presentation:
             edit("project",templates["project"],{"BU":st.column_config.SelectboxColumn("BU",options=SEGMENTS),"Status":st.column_config.SelectboxColumn("Status",options=["Active","Completed","Pipeline"])})
         p=project_calc(data["project"])
+        hist=p[p.Year.isin(a.index)&p.BU.isin(SEGMENTS)&p["Project ID"].str.strip().ne("")&p.Status.isin(["Active","Completed"])].copy()
+        hist=hist[~hist.duplicated(["Year","Project ID"],keep=False)]
+        if not hist.empty:
+            trendp=hist.groupby("Year")[["Revenue (Rp juta)","Gross Profit","Profit"]].agg(lambda v:v.sum(min_count=len(v)))
+            graph(trendp,["Revenue (Rp juta)","Gross Profit","Profit"],"Tren proyek terinput (2026 YTD; coverage dapat berbeda)")
         valid=p.Year.eq(current)&p.BU.isin(SEGMENTS)&p["Project ID"].str.strip().ne("")&p.Status.isin(["Active","Completed"])
         if not p.empty:
             dup=p.duplicated(["Year","Project ID"],keep=False)
@@ -324,9 +332,9 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         cf=cash_calc(data["cash"],a); row=cf.loc[current]
         for c,k in zip(st.columns(4),["CFO","FCF","Kas akhir FS/manual","Selisih cek"]): c.metric(k,money(row[k]))
         if math.isfinite(row["Selisih cek"]) and abs(row["Selisih cek"])>1: st.warning("Kas akhir hitung tidak cocok dengan kas neraca; periksa klasifikasi/arus kas lain. Toleransi pemeriksaan Rp1 juta.")
-        graph(cf.loc[2023:2025],["CFO","CFI","CFF","FCF"],"Arus kas FY")
+        graph(cf.loc[2023:],["CFO","CFI","CFF","FCF"],"Arus kas FY dan 2026 YTD")
         display(cf,[k for k in cf.columns if k not in ["Basis","Bulan"]])
-        graph(a.loc[2023:2025],["Cash","Working Capital","Trade Receivables"],"Indikator modal kerja dari neraca")
+        graph(a.loc[2023:],["Cash","Working Capital","Trade Receivables"],"Indikator modal kerja dari neraca")
         st.caption("FCF = CFO − capex; bukan total cash movement. Untuk 2026 masukkan kas akhir YTD dan bulan cutoff. Tanpa laporan arus kas, CFO/CFI/CFF tetap kosong.")
     elif menu in ["Early warning system","Strategic recommendation","Management action plan"]:
         if menu=="Early warning system" and not presentation:
@@ -336,6 +344,9 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         h=hc_calc(data["hc"],a); cash=cash_calc(data["cash"],a)
         risks=warn_calc(a,b,current,previous,h,cash,data["rules"])
         rec=recommendations(risks)
+        if current==2026 and not rec.empty:
+            rec["Isu / keputusan"]=rec["Isu / keputusan"].map(lambda z:"[2026 YTD] "+z)
+            rec["Catatan"]="Usulan EWS Jan–Okt 2026; belum disetujui."
         if menu=="Early warning system":
             counts=risks.Status.value_counts()
             for c,k in zip(st.columns(4),["Critical","Warning","Normal","Data belum tersedia"]): c.metric(k,int(counts.get(k,0)))
@@ -343,10 +354,10 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
             icons={"Critical":"🔴 Critical","Warning":"🟡 Warning","Normal":"🟢 Normal"}
             colored["Status"]=colored.Status.map(lambda v:icons.get(v,"⚪ "+v))
             st.dataframe(colored,use_container_width=True,hide_index=True,column_config={k:st.column_config.NumberColumn(k,format="%.2f") for k in ["Actual","Warning","Critical"]})
-            st.caption("Penurunan margin diukur dalam pp terhadap tahun pembanding. Threshold tidak valid dan data kosong tidak diberi status normal.")
+            st.caption("Penurunan margin diukur dalam pp terhadap tahun pembanding. Untuk 2026, RKAP dan CFO berbasis YTD; batas CFO absolut perlu ditinjau sesuai periode. Threshold tidak valid dan data kosong tidak diberi status normal.")
         elif menu=="Strategic recommendation":
             st.subheader("Strategic recommendation")
-            st.caption(f"Usulan keputusan berbasis hasil EWS {current}, bukan kesimpulan penyebab yang terverifikasi.")
+            st.caption(f"Usulan keputusan berbasis hasil EWS {str(current)+' YTD Jan–Okt' if current==2026 else current}, bukan kesimpulan penyebab yang terverifikasi.")
             if rec.empty: st.info("Tidak ada warning/critical pada indikator yang dapat dihitung. Periksa indikator yang belum memiliki data.")
             for _,r in rec.iterrows():
                 (st.error if r.Prioritas=="Critical" else st.warning)(r["Isu / keputusan"])
@@ -355,7 +366,7 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
             if not missing.empty: st.info("Perlu melengkapi/validasi: "+", ".join(missing.Indikator))
         else:
             st.subheader("Management action plan")
-            st.caption("Action plan adalah catatan keputusan meeting; rekomendasi dapat disalin sebagai usulan, lalu PIC, deadline, KPI dan status dikonfirmasi management.")
+            st.caption("Action plan adalah catatan lintas periode; usulan bawaan berasal dari FY 2025. Tambahkan usulan 2026 YTD dengan tombol di bawah jika tersedia, lalu konfirmasi PIC, deadline, KPI dan status.")
             if not presentation and st.button("Tambahkan rekomendasi EWS ke action plan",disabled=rec.empty):
                 current_actions=data["action"]
                 additions=rec[~rec["Isu / keputusan"].isin(current_actions["Isu / keputusan"])]
@@ -378,6 +389,8 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
     elif menu=="RKAP 2027":
         st.subheader("RKAP 2027 — scenario planner")
         base=forecast or a.loc[2025].to_dict()
+        if 2026 in a.index:
+            st.write("Actual Jan–Okt 2026 (Rp miliar):",money(num(a.loc[2026,"Revenue"])), " | Net Profit:",money(num(a.loc[2026,"Net Profit"])))
         st.caption("Basis: "+("Forecast FY 2026 (bukan realisasi)" if forecast else "Actual 2025 (perubahan kumulatif hingga 2027)")+". Growth per BU, margin, OPEX, other net, pajak dan manpower dapat diubah. Default hanya ilustrasi, bukan target disetujui.")
         if not presentation: edit("plan",templates["plan"])
         t=scenarios(data["plan"],base)
