@@ -5,7 +5,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
-from director_core import load_director, delta, div, SEGMENTS
+from director_core import load_director, delta, div, SEGMENTS, bu_performance_matrix
 import director_strategy as strategy
 import director_visuals as viz
 
@@ -25,7 +25,7 @@ with brand:
     st.image(viz.LOGO,width=205)
 with heading:
     st.title("Director Performance")
-    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.2.2")
+    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.3")
 st.caption("Confidential · Internal Management Only")
 with st.sidebar:
     st.header("Data & periode")
@@ -226,6 +226,9 @@ elif menu=="Business portfolio":
         t[k]=t[k].map(lambda n:fmt_signed(n,"pct"))
     st.dataframe(t,use_container_width=True)
     st.caption("Kontribusi = revenue BU / revenue konsolidasi. Pencapaian = aktual / RKAP. Deviasi = (aktual − RKAP) / RKAP; tanda negatif berarti di bawah target. RKAP kosong atau tidak positif tidak menghasilkan persentase. Kontribusi bukan profitabilitas; data 2026 harus sesuai Januari–Oktober.")
+    bu_matrix=bu_performance_matrix(a,b,current,previous)
+    viz.bu_growth_matrix(bu_matrix)
+    viz.bu_strategy_cards(bu_matrix,current,previous)
 elif menu=="Financial health":
     for c,k,u in zip(st.columns(4),["Current Ratio","Quick Ratio","Working Capital","Bank Debt / Equity"],["ratio","ratio","money","pct"]):
         with c: metric(k,u,inverse=k=="Bank Debt / Equity")
