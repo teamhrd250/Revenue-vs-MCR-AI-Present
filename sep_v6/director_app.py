@@ -25,7 +25,7 @@ with brand:
     st.image(viz.LOGO,width=205)
 with heading:
     st.title("Director Performance")
-    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.2.1")
+    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.2.2")
 st.caption("Confidential · Internal Management Only")
 with st.sidebar:
     st.header("Data & periode")
@@ -139,6 +139,9 @@ def fmt(n,unit="money"):
     if unit=="money": return f"Rp {n/1000:,.2f} M".replace(",","~").replace(".",",").replace("~",".")
     if unit=="pct": return f"{n:.2f}%".replace(".",",")
     return f"{n:.2f}x".replace(".",",")
+def fmt_signed(n,unit="money"):
+    if not math.isfinite(n): return "—"
+    return ("+" if n>0 else "−" if n<0 else "")+fmt(abs(n),unit)
 def metric(k,unit="money",diff=True,inverse=False):
     z=None
     if old is not None and diff and not (current==2026 and unit=="money"):
@@ -197,8 +200,9 @@ elif menu=="Actual vs RKAP":
     comparison=viz.variance_data(t).rename(columns={"Status":"Interpretasi"})
     viz.rkap_dashboard(t)
     t=comparison
-    for k in ["Actual","RKAP","Deviasi"]: t[k]=t[k].map(fmt)
-    t["Deviasi %"]=t["Deviasi %"].map(lambda n:fmt(n,"pct"))
+    for k in ["Actual","RKAP"]: t[k]=t[k].map(fmt)
+    t["Deviasi"]=t["Deviasi"].map(fmt_signed)
+    t["Deviasi %"]=t["Deviasi %"].map(lambda n:fmt_signed(n,"pct"))
     st.dataframe(t,use_container_width=True)
     st.caption("Deviasi = actual − RKAP; biaya lebih rendah dinilai favorable secara nominal, belum mempertimbangkan volume penjualan.")
 elif menu=="Business portfolio":
@@ -207,13 +211,21 @@ elif menu=="Business portfolio":
     fig=px.bar(v,barmode="stack",labels={"value":"Rp miliar","Year":"Tahun","variable":"Business unit"},color_discrete_sequence=viz.PALETTE)
     viz.show(fig)
     viz.bu_treemap(x[SEGMENTS],x.Revenue)
-    t=pd.DataFrame({"Revenue":x[SEGMENTS],"RKAP":plan[SEGMENTS]})
-    t["Kontribusi %"]=100*t.Revenue.astype(float)/x.Revenue
-    t["Pencapaian %"]=100*t.Revenue.astype(float)/t.RKAP.astype(float).replace(0,float("nan"))
-    if old is not None and current!=2026: t["Pertumbuhan %"]=[100*delta(x[k],old[k]) for k in SEGMENTS]
+    t=pd.DataFrame({"Revenue":pd.to_numeric(x[SEGMENTS],errors="coerce"),"RKAP":pd.to_numeric(plan[SEGMENTS],errors="coerce")})
+    positive_target=t.RKAP.where(t.RKAP>0)
+    t["Kontribusi Revenue %"]=100*t.Revenue/x.Revenue if math.isfinite(x.Revenue) and x.Revenue>0 else float("nan")
+    t["Pencapaian RKAP %"]=100*t.Revenue/positive_target
+    t["Deviasi RKAP (Rp)"]=t.Revenue-t.RKAP
+    t["Deviasi RKAP %"]=100*t["Deviasi RKAP (Rp)"]/positive_target
+    if old is not None and current!=2026:
+        t["Pertumbuhan vs FY "+str(previous)+" %"]=[100*delta(x[k],old[k]) for k in SEGMENTS]
     for k in ["Revenue","RKAP"]: t[k]=t[k].map(fmt)
+    t["Deviasi RKAP (Rp)"]=t["Deviasi RKAP (Rp)"].map(lambda n:fmt_signed(n))
+    for k in ["Kontribusi Revenue %","Pencapaian RKAP %"]: t[k]=t[k].map(lambda n:fmt(n,"pct"))
+    for k in ["Deviasi RKAP %"]+[k for k in t.columns if k.startswith("Pertumbuhan vs FY")]:
+        t[k]=t[k].map(lambda n:fmt_signed(n,"pct"))
     st.dataframe(t,use_container_width=True)
-    st.caption("Kontribusi revenue bukan profitabilitas unit. Isi revenue BU Jan–Okt 2026 pada FINANCIAL dan biaya BU pada BU_COST.")
+    st.caption("Kontribusi = revenue BU / revenue konsolidasi. Pencapaian = aktual / RKAP. Deviasi = (aktual − RKAP) / RKAP; tanda negatif berarti di bawah target. RKAP kosong atau tidak positif tidak menghasilkan persentase. Kontribusi bukan profitabilitas; data 2026 harus sesuai Januari–Oktober.")
 elif menu=="Financial health":
     for c,k,u in zip(st.columns(4),["Current Ratio","Quick Ratio","Working Capital","Bank Debt / Equity"],["ratio","ratio","money","pct"]):
         with c: metric(k,u,inverse=k=="Bank Debt / Equity")
