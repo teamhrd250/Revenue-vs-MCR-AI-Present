@@ -17,18 +17,18 @@ st.markdown("""<style>
 [data-testid="stMetricLabel"] {white-space:normal;}
 [data-testid="stImage"] img {object-fit:contain; max-width:100%; height:auto;}
 h1 {letter-spacing:-.035em;color:#30318B;}
+.st-key-starcom_brand h1 {padding-top:0.1rem; padding-bottom:0.15rem; color:#30318B !important;}
+.st-key-starcom_brand [data-testid="stVerticalBlock"] {gap:0.45rem;}
     h2,h3 {color:#30318B;}
     [data-testid="stSidebar"] {background:#F5F6FA;}
     [data-testid="stMain"] {background:#F8F9FC;}
     [data-testid="stMetricValue"],[data-testid="stMetricLabel"] {color:#24314B;}
 </style>""",unsafe_allow_html=True)
-brand,heading=st.columns([1.3,4],vertical_alignment="center")
-with brand:
-    st.image(viz.LOGO,width=225)
-with heading:
+with st.container(key="starcom_brand"):
+    st.image(viz.LOGO,width=210)
     st.title("Director Performance")
-    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.4")
-st.caption("Confidential · Internal Management Only")
+    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.4.1")
+    st.caption("Confidential · Internal Management Only")
 with st.sidebar:
     st.header("Data & periode")
     file=st.file_uploader("Upload Excel SEP V6.2 / Director Performance",type=["xlsx"])
