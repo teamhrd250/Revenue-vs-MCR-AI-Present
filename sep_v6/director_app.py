@@ -1,9 +1,11 @@
 import math
+import hashlib
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from director_core import load_director, delta, div, SEGMENTS
+import director_strategy as strategy
 
 st.set_page_config(page_title="STARCOM | Director Performance",layout="wide",initial_sidebar_state="expanded")
 st.markdown("""<style>
@@ -14,7 +16,7 @@ h1 {letter-spacing:-.035em;}
 </style>""",unsafe_allow_html=True)
 st.caption("STARCOM SOLUSINDO  /  STRATEGIC EXECUTIVE PRESENTATION")
 st.title("Director Performance")
-st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis")
+st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.1")
 with st.sidebar:
     st.header("Data & periode")
     file=st.file_uploader("Upload Excel Director Performance",type=["xlsx"])
@@ -22,21 +24,33 @@ with st.sidebar:
 if not file:
     st.info("Upload file Director Performance 2023 - 2025 v3.xlsx untuk memulai presentasi.")
     st.markdown("### Agenda management review")
-    st.write("Executive overview · Income statement · RKAP achievement · Business portfolio · Financial health · Profit bridge · Outlook & scenario · Data audit")
+    st.write("Executive overview · Income statement · Actual vs RKAP · Business portfolio · Financial health · Profit bridge · Outlook & scenario · SDM & productivity · BU & project profitability · Cash flow · Early warning system · RKAP 2027 · Strategic recommendation · Management action plan · Data audit")
     st.stop()
 try:
     a,b,forecast,notes=load_director(file.getvalue())
 except Exception as e:
     st.error(f"Excel tidak dapat dibaca: {e}")
     st.stop()
-with st.sidebar:
-    history=st.checkbox("Sertakan historis 2020–2022",value=False)
+templates=strategy.prepare(a,forecast,hashlib.sha256(file.getvalue()).hexdigest())
+presentation=st.toggle("Mode presentasi",key="director_presentation")
+if presentation:
+    st.markdown("""<style>
+    [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] {display:none !important;}
+    .block-container {max-width: 1800px; padding-top: 1rem;}
+    [data-testid="stToolbar"] {display:none;}
+    </style>""",unsafe_allow_html=True)
+    st.caption("Mode presentasi: tekan F11 pada keyboard untuk layar penuh browser. Nonaktifkan toggle untuk kembali ke input dan sidebar.")
+menu_options=["Executive overview","Income statement","Actual vs RKAP","Business portfolio","Financial health","Profit bridge","Outlook & scenario"]+strategy.MENU+["Data audit"]
+with (st.container() if presentation else st.sidebar):
+    cols=st.columns([1,1,1,2]) if presentation else [st.container() for _ in range(4)]
+    history=cols[0].checkbox("Sertakan historis 2020–2022",value=False,key="director_history")
     years=list(a.index if history else a.index[a.index>=2023])
-    current=st.selectbox("Tahun analisis",years,index=len(years)-1)
+    current=cols[1].selectbox("Tahun analisis",years,index=len(years)-1,key="director_current")
     others=[y for y in years if y<current]
-    previous=st.selectbox("Tahun pembanding",others,index=len(others)-1) if others else None
-    menu=st.radio("Agenda presentasi",["Executive overview","Income statement","Actual vs RKAP","Business portfolio","Financial health","Profit bridge","Outlook & scenario","Data audit"])
+    previous=cols[2].selectbox("Tahun pembanding",others,index=len(others)-1,key="director_previous") if others else None
+    menu=cols[3].selectbox("Agenda presentasi",menu_options,key="director_menu")
     st.caption(f"Realisasi {current}: {a.loc[current,'Status']}. Satuan Rp miliar kecuali dinyatakan berbeda.")
+strategy.nav(menu)
 st.caption(f"PERIODE {current}" + (f"  |  PEMBANDING {previous}" if previous else "") + f"  |  {a.loc[current,'Status'].upper()}")
 if history: st.warning("2020–2022: klasifikasi berbeda dari 2023–2025. EBITDA lama tidak ditampilkan untuk menghindari perbandingan yang menyesatkan.")
 x=a.loc[current]; old=a.loc[previous] if previous else None; plan=b.loc[current]
@@ -148,6 +162,8 @@ elif menu=="Outlook & scenario":
     gp=revenue*gm/100; ebit=gp-opex; pbt=ebit+other; np=pbt-max(0,pbt)*rate/100
     for c,k,v in zip(st.columns(4),["Gross Profit","EBIT","Profit Before Tax","Net Profit"],[gp,ebit,pbt,np]): c.metric(k,fmt(v*1000))
     st.caption("Skenario ilustratif, bukan target disetujui, bukan perhitungan pajak formal. Tidak memproyeksikan arus kas atau neraca.")
+elif menu in strategy.MENU:
+    strategy.render(menu,a,b,forecast,current,previous,templates,presentation)
 elif menu=="Data audit":
     st.write("**Sumber:** Income Statement Analysis (laba rugi, segment, forecast); FS 2023-2025 (neraca); Audited vs RKAP (anggaran).")
     st.write("Nilai dibaca dari cached Excel. Rasio, perubahan dan profit bridge dihitung ulang. Nilai kosong tidak diganti nol. Rp juta dikonversi menjadi Rp miliar pada dashboard.")
@@ -156,3 +172,7 @@ elif menu=="Data audit":
     if not notes: st.success("Rekonsiliasi utama tidak menemukan selisih material pada pengujian sederhana.")
     st.download_button("Unduh data realisasi (CSV, Rp juta)",a.to_csv().encode("utf-8-sig"),"director_actual.csv","text/csv")
     st.download_button("Unduh RKAP (CSV, Rp juta)",b.to_csv().encode("utf-8-sig"),"director_rkap.csv","text/csv")
+
+if not presentation:
+    with st.sidebar:
+        strategy.controls(templates)
