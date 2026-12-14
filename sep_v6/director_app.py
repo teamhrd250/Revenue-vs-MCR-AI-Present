@@ -4,6 +4,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 from director_core import load_director, delta, div, SEGMENTS
 import director_strategy as strategy
 
@@ -16,7 +17,7 @@ h1 {letter-spacing:-.035em;}
 </style>""",unsafe_allow_html=True)
 st.caption("STARCOM SOLUSINDO  /  STRATEGIC EXECUTIVE PRESENTATION")
 st.title("Director Performance")
-st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.2.1")
+st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.2.2")
 with st.sidebar:
     st.header("Data & periode")
     file=st.file_uploader("Upload Excel SEP V6.2 / Director Performance",type=["xlsx"])
@@ -44,7 +45,7 @@ if presentation:
     .block-container {max-width: 1800px; padding-top: 1rem;}
     [data-testid="stToolbar"] {display:none;}
     </style>""",unsafe_allow_html=True)
-    st.caption("Mode presentasi: gunakan tombol ← dan → atau pilih agenda langsung. Tekan F11 untuk layar penuh browser.")
+    st.caption("Mode presentasi: tekan ← / → di keyboard atau gunakan tombol di layar. Pilih agenda langsung jika diperlukan. F11 untuk layar penuh.")
 menu_options=["Executive overview","Income statement","Actual vs RKAP","Business portfolio","Financial health","Profit bridge","Outlook & scenario"]+strategy.MENU+["Data audit"]
 def change_slide(step):
     index=menu_options.index(st.session_state.get("director_menu",menu_options[0]))
@@ -68,6 +69,55 @@ with (st.container() if presentation else st.sidebar):
     else:
         menu=st.selectbox("Agenda presentasi",menu_options,key="director_menu")
     st.caption(f"Realisasi {current}: {a.loc[current,'Status']}. Satuan Rp miliar kecuali dinyatakan berbeda.")
+# Attach the keyboard controller only in presentation mode.
+# It activates the existing buttons so keyboard and click navigation use identical state.
+if presentation:
+    components.html("""
+<script>
+(() => {
+    try {
+        const host = window.parent;
+        const doc = host.document;
+        const frame = window.frameElement;
+        const slot = "__starcomPresentationKeyboard";
+        if (typeof host[slot] === "function") host[slot]();
+
+        const handler = (event) => {
+            if (frame && !frame.isConnected) { cleanup(); return; }
+            if (event.defaultPrevented || event.repeat || event.ctrlKey ||
+                event.altKey || event.metaKey || event.shiftKey || event.isComposing) return;
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            const target = event.target;
+            if (target && target.closest && target.closest(
+                'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="combobox"], [role="listbox"], [role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="grid"]'
+            )) return;
+
+            const previous = event.key === "ArrowLeft";
+            const key = previous ? "director_prev_slide" : "director_next_slide";
+            const label = previous ? "←" : "→";
+            const main = doc.querySelector('[data-testid="stMain"]') || doc;
+            const button = main.querySelector('.st-key-' + key + ' button') ||
+                Array.from(main.querySelectorAll('button')).find(
+                    el => el.textContent.trim() === label && el.getClientRects().length > 0
+                );
+            if (!button || !button.getClientRects().length) return;
+            event.preventDefault();
+            if (!button.disabled && button.getAttribute("aria-disabled") !== "true") button.click();
+        };
+        const cleanup = () => {
+            doc.removeEventListener("keydown", handler, true);
+            if (host[slot] === cleanup) delete host[slot];
+        };
+        host[slot] = cleanup;
+        doc.addEventListener("keydown", handler, true);
+        window.addEventListener("pagehide", cleanup, { once: true });
+    } catch (error) {
+        // In restrictive browser embeds, the visible navigation buttons still work.
+        console.warn("Presentation keyboard navigation unavailable in this browser embed.", error);
+    }
+})();
+</script>
+""", height=0, scrolling=False)
 strategy.nav(menu)
 st.caption(f"PERIODE {period_label(current)}" + (f"  |  PEMBANDING {period_label(previous)}" if previous else "") + f"  |  {a.loc[current,'Status'].upper()}")
 if history: st.warning("2020–2022: klasifikasi berbeda dari 2023–2025. EBITDA lama tidak ditampilkan untuk menghindari perbandingan yang menyesatkan.")
