@@ -25,7 +25,7 @@ with brand:
     st.image(viz.LOGO,width=205)
 with heading:
     st.title("Director Performance")
-    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.2")
+    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.2.1")
 st.caption("Confidential · Internal Management Only")
 with st.sidebar:
     st.header("Data & periode")
@@ -194,8 +194,9 @@ elif menu=="Actual vs RKAP":
     if current==2026: st.caption("RKAP Januari–Oktober 2026 wajib sesuai anggaran resmi. Jika kosong, deviasi tidak dihitung.")
     keys=["Revenue","COGS","Gross Profit","Operating Expenses","EBITDA","EBIT","Net Profit"]
     t=pd.DataFrame({"Actual":x[keys].astype(float),"RKAP":plan[keys].astype(float)})
+    comparison=viz.variance_data(t).rename(columns={"Status":"Interpretasi"})
     viz.rkap_dashboard(t)
-    t=viz.variance_data(t).rename(columns={"Status":"Interpretasi"})
+    t=comparison
     for k in ["Actual","RKAP","Deviasi"]: t[k]=t[k].map(fmt)
     t["Deviasi %"]=t["Deviasi %"].map(lambda n:fmt(n,"pct"))
     st.dataframe(t,use_container_width=True)
