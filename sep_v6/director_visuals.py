@@ -32,6 +32,108 @@ def bullet(t):
     fig.update_yaxes(autorange="reversed");fig.update_xaxes(title="Aktual / RKAP (%)")
     show(fig,"Pencapaian actual terhadap RKAP",max(320,70*len(d)+90))
     st.caption("Garis oranye = target 100%. Rasio hanya untuk RKAP positif; tabel tetap menampilkan nominal lain yang tersedia. Untuk biaya, lebih rendah bukan otomatis lebih efisien.")
+FAVOR="#13866F"
+UNFAVOR="#C43D47"
+NEUTRAL="#64748B"
+COST_KEYS={"COGS","Operating Expenses"}
+def variance_data(t):
+    d=t[["Actual","RKAP"]].apply(pd.to_numeric,errors="coerce").copy()
+    d=d.replace([float("inf"),float("-inf")],float("nan"))
+    d["Deviasi"]=d.Actual-d.RKAP
+    d["Deviasi %"]=100*d.Deviasi/d.RKAP.abs().replace(0,float("nan"))
+    def status(k,v):
+        if not math.isfinite(v): return "Belum tersedia"
+        if abs(v)<.01:return "Sesuai"
+        return "Favorable" if (v<0 if k in COST_KEYS else v>0) else "Unfavorable"
+    d["Status"]=[status(k,v) for k,v in d.Deviasi.items()]
+    return d
+def _gauge(actual,target,title):
+    if not (math.isfinite(actual) and math.isfinite(target) and target>0):
+        st.info("Target revenue positif belum tersedia untuk indikator ini.");return
+    ratio=100*actual/target
+    low=min(0,ratio*1.1)
+    high=max(120,ratio*1.08)
+    f=go.Figure(go.Indicator(mode="gauge+number",value=ratio,number=dict(suffix="%",valueformat=".1f",font=dict(color=NAVY,size=42)),
+        gauge=dict(axis=dict(range=[low,high],tickwidth=1,tickcolor="#64748B",ticks="outside"),bar=dict(color=NAVY,thickness=.29),bgcolor="#FFFFFF",borderwidth=0,
+        steps=[dict(range=[low,100],color="#E5E9F3"),dict(range=[100,high],color="#D8EFE8")],
+        threshold=dict(line=dict(color=ORANGE,width=5),thickness=.8,value=100))))
+    style(f,title,280)
+    f.update_layout(margin=dict(l=36,r=36,t=54,b=5))
+    st.plotly_chart(f,use_container_width=True,theme=None)
+    st.caption("Penanda oranye = target 100%. Angka di atas 100% tetap ditampilkan apa adanya.")
+def rkap_dashboard(t):
+    d=variance_data(t)
+    colors={"Favorable":FAVOR,"Unfavorable":UNFAVOR,"Sesuai":NAVY,"Belum tersedia":"#CBD5E1"}
+    a,b=st.columns([1.15,1])
+    with a:
+        if "Revenue" in d.index:
+            _gauge(float(d.loc["Revenue","Actual"]),float(d.loc["Revenue","RKAP"]),"Revenue achievement · actual / RKAP")
+        else: st.info("Revenue belum tersedia.")
+    with b:
+        counts=d.Status.value_counts().reindex(list(colors),fill_value=0)
+        included=counts[counts>0]
+        f=go.Figure(go.Pie(labels=included.index,values=included.values,hole=.70,sort=False,marker=dict(colors=[colors[k] for k in included.index],line=dict(color="white",width=3)),textinfo="none",hovertemplate="%{label}: %{value} indikator<extra></extra>"))
+        f.add_annotation(text=f"<b>{int(counts.drop('Belum tersedia').sum())}/{len(d)}</b><br>indikator terukur",x=.5,y=.5,showarrow=False,font=dict(color=NAVY,size=16))
+        show(f,"Komposisi status deviasi nominal",280)
+        st.caption("Favorable/unfavorable merupakan arah deviasi nominal, bukan skor kesehatan atau keputusan akhir.")
+    pairs=d.dropna(subset=["Actual","RKAP"])
+    if pairs.empty:
+        st.info("Perbandingan belum tersedia: lengkapi RKAP periode yang sesuai. Forecast FY tidak dipakai sebagai RKAP YTD.")
+        return
+    labels=list(pairs.index)
+    fig=go.Figure()
+    for k,r in pairs.iterrows():
+        fig.add_trace(go.Scatter(x=[r.Actual/1000,r.RKAP/1000],y=[k,k],mode="lines",line=dict(color=colors[r.Status],width=3),hoverinfo="skip",showlegend=False))
+    for k,symbol,color in [("Actual","circle",NAVY),("RKAP","diamond-open",ORANGE)]:
+        fig.add_trace(go.Scatter(x=pairs[k]/1000,y=labels,mode="markers",name=k,marker=dict(symbol=symbol,size=13,color=color,line=dict(width=2,color=color)),customdata=pairs.Deviasi/1000,hovertemplate="%{y}<br>"+k+" Rp %{x:,.2f} M<br>Deviasi Rp %{customdata:+,.2f} M<extra></extra>"))
+    fig.update_yaxes(categoryorder="array",categoryarray=labels,autorange="reversed")
+    fig.update_xaxes(title="Rp miliar",zeroline=True)
+    show(fig,"Actual ↔ RKAP · jarak nominal terhadap target",max(350,52*len(pairs)+130))
+    gap=pairs.dropna(subset=["Deviasi %"]).copy()
+    if not gap.empty:
+        # Signed actual-minus-budget; color reverses for cost metrics, not sign.
+        f=go.Figure()
+        for k,r in gap.iterrows():
+            f.add_trace(go.Scatter(x=[0,r["Deviasi %"]],y=[k,k],mode="lines",line=dict(width=2,color=colors[r.Status]),hoverinfo="skip",showlegend=False))
+        f.add_trace(go.Scatter(x=gap["Deviasi %"],y=gap.index,mode="markers+text",marker=dict(size=12,color=[colors[s] for s in gap.Status],line=dict(width=1,color="white")),text=[f"{v:+.1f}%" for v in gap["Deviasi %"]],textposition=["middle right" if v>=0 else "middle left" for v in gap["Deviasi %"]],cliponaxis=False,customdata=gap.Status,hovertemplate="%{y}<br>Deviasi %{x:+.1f}%<br>%{customdata}<extra></extra>",showlegend=False))
+        f.add_vline(x=0,line_color="#94A3B8",line_dash="dot")
+        lim=max(10,float(gap["Deviasi %"].abs().max())*1.22)
+        f.update_xaxes(range=[-lim,lim],title="Deviasi aktual − RKAP (% dari |RKAP|)")
+        f.update_yaxes(categoryorder="array",categoryarray=list(gap.index),autorange="reversed")
+        show(f,"Deviation map · arah dan besarnya selisih",max(350,52*len(gap)+120))
+    st.caption("Hijau = favorable nominal, merah = unfavorable, biru = sesuai. Untuk COGS dan OPEX, biaya lebih rendah dinilai favorable nominal; belum mempertimbangkan volume atau kualitas. Rasio tidak ditampilkan jika RKAP nol.")
+def financial_trajectory(a):
+    d=a[["Revenue","Gross Profit Margin"]].apply(pd.to_numeric,errors="coerce").dropna().copy()
+    if d.empty:return
+    d["Revenue Rp miliar"]=d.Revenue/1000
+    d["Periode"]=[period(y) for y in d.index]
+    fy=d[d.index!=2026];ytd=d[d.index==2026]
+    f=go.Figure()
+    if not fy.empty:f.add_trace(go.Scatter(x=fy["Revenue Rp miliar"],y=fy["Gross Profit Margin"],mode="lines+markers+text",name="FY aktual",text=fy.Periode,textposition="top center",line=dict(color=NAVY,width=2,shape="linear"),marker=dict(size=11,color=NAVY),hovertemplate="%{text}<br>Revenue Rp %{x:.2f} M<br>GM %{y:.2f}%<extra></extra>"))
+    if not ytd.empty:f.add_trace(go.Scatter(x=ytd["Revenue Rp miliar"],y=ytd["Gross Profit Margin"],mode="markers+text",name="YTD Jan–Okt",text=ytd.Periode,textposition="bottom center",marker=dict(size=15,color=ORANGE,symbol="diamond",line=dict(color="white",width=1)),hovertemplate="%{text}<br>Revenue Rp %{x:.2f} M<br>GM %{y:.2f}%<extra></extra>"))
+    f.update_xaxes(title="Revenue (Rp miliar)",rangemode="tozero")
+    f.update_yaxes(title="Gross Profit Margin (%)")
+    show(f,"Profitability trajectory · revenue vs gross margin",370)
+    st.caption("Titik YTD 2026 tidak dihubungkan ke garis FY karena periode berbeda.")
+def cash_bridge(row):
+    keys=["Kas awal","CFO","CFI","CFF","FX / lainnya","Kas akhir hitung"]
+    values=[pd.to_numeric(row.get(k),errors="coerce") for k in keys]
+    if not all(math.isfinite(v) for v in values):
+        st.info("Cash flow bridge belum tersedia: lengkapi kas awal dan seluruh komponen arus kas, termasuk nol yang memang nihil.");return
+    f=go.Figure(go.Waterfall(x=["Kas awal","Operasi","Investasi","Pendanaan","Kurs / lainnya","Kas akhir hitung"],y=[v/1000 for v in values],measure=["absolute"]+["relative"]*4+["total"],text=[f"{v/1000:+.2f}" for v in values],textposition="outside",increasing={"marker":{"color":FAVOR}},decreasing={"marker":{"color":UNFAVOR}},totals={"marker":{"color":NAVY}}))
+    f.update_yaxes(title="Rp miliar")
+    show(f,"Cash bridge · perubahan kas selama periode",420)
+    st.caption("Kas akhir hitung merupakan rekonsiliasi arus kas, bukan pengganti saldo akhir neraca.")
+def scenario_position(t):
+    d=t[["Revenue","Net Profit","Net margin %"]].apply(pd.to_numeric,errors="coerce").dropna()
+    if d.empty: st.info("Peta skenario memerlukan revenue, net profit dan net margin yang terhitung.");return
+    f=go.Figure()
+    for i,(name,r) in enumerate(d.iterrows()):
+        f.add_trace(go.Scatter(x=[r.Revenue/1000],y=[r["Net Profit"]/1000],mode="markers+text",text=[f"{name}<br>{r['Net margin %']:.1f}% margin"],textposition="top center",marker=dict(size=18,color=PALETTE[i%len(PALETTE)],symbol="diamond" if i==1 else "circle",line=dict(color="white",width=1)),name=str(name),showlegend=False,hovertemplate="%{text}<br>Revenue Rp %{x:,.2f} M<br>Net Profit Rp %{y:,.2f} M<extra></extra>"))
+    f.add_hline(y=0,line_color="#94A3B8",line_dash="dot")
+    f.update_xaxes(title="Revenue (Rp miliar)");f.update_yaxes(title="Net Profit (Rp miliar)")
+    show(f,"Scenario positioning · skala bisnis vs hasil laba",400)
+    st.caption("Titik menunjukkan hasil masing-masing asumsi; tidak menunjukkan peluang kejadian atau target yang sudah disetujui.")
 def progress(label,value,denominator):
     if not (math.isfinite(value) and math.isfinite(denominator) and denominator>0):
         st.caption(f"{label}: data belum tersedia / target tidak positif.");return
