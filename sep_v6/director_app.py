@@ -25,7 +25,7 @@ with brand:
     st.image(viz.LOGO,width=205)
 with heading:
     st.title("Director Performance")
-    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.1")
+    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.2")
 st.caption("Confidential · Internal Management Only")
 with st.sidebar:
     st.header("Data & periode")
@@ -180,7 +180,7 @@ if menu=="Executive overview":
     c,d=st.columns(2)
     with c: chart(a.loc[years],["Revenue","Gross Profit","Net Profit"],"Pendapatan & laba per periode",kind="bar")
     with d: chart(a.loc[years],["Gross Profit Margin","EBITDA Margin","Net Profit Margin"],"Kualitas profitabilitas","pct")
-    chart(a.loc[years],["Revenue"],"Tren revenue FY dan YTD")
+    viz.financial_trajectory(a.loc[years])
     if current==2026 and forecast:
         viz.progress("Revenue aktual Jan–Okt / forecast FY 2026",x.Revenue,forecast["Revenue"])
         st.caption("Pencapaian nominal forecast FY; bukan RKAP YTD.")
@@ -194,11 +194,8 @@ elif menu=="Actual vs RKAP":
     if current==2026: st.caption("RKAP Januari–Oktober 2026 wajib sesuai anggaran resmi. Jika kosong, deviasi tidak dihitung.")
     keys=["Revenue","COGS","Gross Profit","Operating Expenses","EBITDA","EBIT","Net Profit"]
     t=pd.DataFrame({"Actual":x[keys].astype(float),"RKAP":plan[keys].astype(float)})
-    viz.bullet(t)
-    viz.progress("Revenue aktual / RKAP periode yang sama",x.Revenue,plan.Revenue)
-    t["Deviasi"]=t.Actual-t.RKAP
-    t["Deviasi %"]=100*t.Deviasi/t.RKAP.abs().replace(0,float("nan"))
-    t["Interpretasi"]=["—" if pd.isna(v) else ("Sesuai" if abs(v)<.01 else ("Favorable" if (v<0 if k in ["COGS","Operating Expenses"] else v>0) else "Unfavorable")) for k,v in t.Deviasi.items()]
+    viz.rkap_dashboard(t)
+    t=viz.variance_data(t).rename(columns={"Status":"Interpretasi"})
     for k in ["Actual","RKAP","Deviasi"]: t[k]=t[k].map(fmt)
     t["Deviasi %"]=t["Deviasi %"].map(lambda n:fmt(n,"pct"))
     st.dataframe(t,use_container_width=True)
