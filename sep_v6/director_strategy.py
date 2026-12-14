@@ -335,6 +335,7 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         cf=cash_calc(data["cash"],a); row=cf.loc[current]
         for c,k in zip(st.columns(4),["CFO","FCF","Kas akhir FS/manual","Selisih cek"]): c.metric(k,money(row[k]))
         if math.isfinite(row["Selisih cek"]) and abs(row["Selisih cek"])>1: st.warning("Kas akhir hitung tidak cocok dengan kas neraca; periksa klasifikasi/arus kas lain. Toleransi pemeriksaan Rp1 juta.")
+        viz.cash_bridge(row)
         graph(cf.loc[2023:],["CFO","CFI","CFF","FCF"],"Arus kas FY dan 2026 YTD")
         display(cf,[k for k in cf.columns if k not in ["Basis","Bulan"]])
         graph(a.loc[2023:],["Cash","Working Capital","Trade Receivables"],"Indikator modal kerja dari neraca")
@@ -404,6 +405,6 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         if not presentation: edit("plan",templates["plan"])
         t=scenarios(data["plan"],base)
         graph(t,["Revenue","Gross Profit","Net Profit"],"Perbandingan tiga skenario 2027")
-        graph(t,["Gross margin %","Net margin %"],"Perbandingan kualitas margin antar skenario","%")
+        viz.scenario_position(t)
         display(t,["NETCO","OMG","ITSOL","Revenue","COGS","Gross Profit","OPEX","EBIT","EBITDA","PBT","Net Profit","RPE"],["Gross margin %","Net margin %","MCR %"])
         st.caption("OPEX termasuk depresiasi, EBITDA = EBIT + depresiasi (opsional; tidak melebihi OPEX). Pajak ilustratif atas laba positif. MCR/RPE membutuhkan input biaya SDM/HC, bukan asumsi otomatis. Cash flow dan neraca 2027 tidak diproyeksikan tanpa asumsi tambahan.")
