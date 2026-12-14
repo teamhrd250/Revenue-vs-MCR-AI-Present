@@ -165,6 +165,69 @@ def scenario_position(t):
     f.update_xaxes(title="Revenue (Rp miliar)");f.update_yaxes(title="Net Profit (Rp miliar)")
     show(f,"Scenario positioning · skala bisnis vs hasil laba",400)
     st.caption("Titik menunjukkan hasil masing-masing asumsi; tidak menunjukkan peluang kejadian atau target yang sudah disetujui.")
+BU_MATRIX_COLORS={
+    "Growth & target tercapai":"#16866E",
+    "Target tercapai, revenue menurun":"#BC650B",
+    "Revenue bertumbuh, target belum tercapai":"#30318B",
+    "Revenue menurun, target belum tercapai":"#C43D47",
+    "Data / periode belum setara":"#64748B",
+}
+@safe_visual
+def bu_growth_matrix(d):
+    valid=d.dropna(subset=["Pencapaian %","Pertumbuhan %"])
+    if valid.empty:
+        st.info("Matrix belum dapat diplot: butuh RKAP positif dan pertumbuhan terhadap periode setara. Analisa dan rekomendasi kelengkapan data tersedia di bawah.")
+        return
+    xx=valid["Pertumbuhan %"];yy=valid["Pencapaian %"]
+    xmin=min(-15,float(xx.min())-max(8,abs(float(xx.min()))*.15))
+    xmax=max(15,float(xx.max())+max(8,abs(float(xx.max()))*.15))
+    ymin=min(70,float(yy.min())-max(8,abs(float(yy.min()))*.1))
+    ymax=max(130,float(yy.max())+max(10,abs(float(yy.max()))*.15))
+    f=go.Figure()
+    for x0,x1,y0,y1,color in [(xmin,0,100,ymax,"rgba(239,139,34,.14)"),
+                              (0,xmax,100,ymax,"rgba(22,134,110,.12)"),
+                              (xmin,0,ymin,100,"rgba(196,61,71,.12)"),
+                              (0,xmax,ymin,100,"rgba(48,49,139,.10)")]:
+        f.add_shape(type="rect",x0=x0,x1=x1,y0=y0,y1=y1,line=dict(width=0),fillcolor=color,layer="below")
+    f.add_vline(x=0,line_color="#64748B",line_dash="dash")
+    f.add_hline(y=100,line_color="#EF8B22",line_dash="dash")
+    for bu,r in valid.iterrows():
+        status=r["Klasifikasi"]
+        f.add_trace(go.Scatter(x=[r["Pertumbuhan %"]],y=[r["Pencapaian %"]],name=str(bu),mode="markers+text",
+            marker=dict(size=19,color=BU_MATRIX_COLORS.get(status,NAVY),line=dict(width=2,color="white")),
+            text=[str(bu)],textposition="top center",cliponaxis=False,
+            customdata=[[status,r["Revenue"]/1000,r["RKAP"]/1000]],
+            hovertemplate="<b>%{text}</b><br>Growth %{x:+.2f}%<br>Achievement %{y:.2f}%<br>Revenue Rp %{customdata[1]:.2f} M<br>RKAP Rp %{customdata[2]:.2f} M<br>%{customdata[0]}<extra></extra>"))
+    f.update_xaxes(title="Pertumbuhan revenue vs FY pembanding (%)",range=[xmin,xmax])
+    f.update_yaxes(title="Pencapaian RKAP (%)",range=[ymin,ymax])
+    show(f,"RKAP Achievement vs Revenue Growth Matrix",460)
+    st.caption("Batas vertikal 0% = revenue stabil; batas horizontal 100% = RKAP tercapai. Area hijau: target tercapai & revenue tidak turun; oranye: target tercapai & revenue turun; biru: target belum tercapai & revenue tidak turun; merah: keduanya turun/belum tercapai.")
+    if len(valid)<len(d):
+        st.caption("BU tanpa data setara tidak diplot; tetap tercantum pada analisa di bawah.")
+def bu_strategy_cards(d,current,previous):
+    st.markdown("#### Analisa & rekomendasi strategis per BU")
+    if current==2026:
+        st.caption("Aktual Jan–Okt 2026 · RKAP YTD resmi jika tersedia. Pertumbuhan terhadap FY dikecualikan.")
+    elif previous is not None:
+        st.caption(f"Perubahan aktual dan target terhadap FY {previous}; pencapaian terhadap RKAP FY {current}.")
+    else:
+        st.caption("Pilih tahun pembanding FY yang setara untuk klasifikasi lengkap.")
+    cols=st.columns(len(d))
+    for col,(bu,r) in zip(cols,d.iterrows()):
+        with col:
+            st.markdown(f"**{bu}**")
+            ach=r["Pencapaian %"];growth=r["Pertumbuhan %"]
+            st.metric("Pencapaian RKAP",f"{ach:.2f}%" if math.isfinite(ach) else "—")
+            st.metric("Perubahan revenue",f"{growth:+.2f}%" if math.isfinite(growth) else "—")
+            status=r["Klasifikasi"]
+            if status=="Growth & target tercapai":st.success(status)
+            elif status=="Data / periode belum setara":st.info(status)
+            elif status=="Revenue menurun, target belum tercapai":st.error(status)
+            else:st.warning(status)
+            st.write(r["Analisa"])
+            st.markdown("**Rekomendasi**")
+            st.write(r["Rekomendasi"])
+    st.caption("Rekomendasi berdasarkan aturan pencapaian dan pertumbuhan revenue, bukan penilaian profitabilitas atau bukti penyebab. Keputusan akhir perlu verifikasi Finance, Commercial, dan Operations.")
 @safe_visual
 def progress(label,value,denominator):
     if not (math.isfinite(value) and math.isfinite(denominator) and denominator>0):
