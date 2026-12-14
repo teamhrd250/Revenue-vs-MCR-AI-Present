@@ -1,5 +1,6 @@
 import math
 import hashlib
+import base64
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -19,16 +20,14 @@ st.markdown("""<style>
 h1 {letter-spacing:-.035em;color:#30318B;}
 .st-key-starcom_brand h1 {padding-top:0.1rem; padding-bottom:0.15rem; color:#30318B !important;}
 .st-key-starcom_brand [data-testid="stVerticalBlock"] {gap:0.45rem;}
-.st-key-starcom_logo [data-testid="stElementContainer"] {display:flex; justify-content:flex-end; width:100%;}
-.st-key-starcom_logo [data-testid="stImage"] {margin-left:auto !important; margin-right:0 !important;}
     h2,h3 {color:#30318B;}
     [data-testid="stSidebar"] {background:#F5F6FA;}
     [data-testid="stMain"] {background:#F8F9FC;}
     [data-testid="stMetricValue"],[data-testid="stMetricLabel"] {color:#24314B;}
 </style>""",unsafe_allow_html=True)
 with st.container(key="starcom_brand"):
-    with st.container(key="starcom_logo"):
-        st.image(viz.LOGO,width=210)
+    logo64=base64.b64encode(viz.LOGO).decode("ascii")
+    st.markdown(f'''<div style="display:flex;justify-content:flex-end;width:100%;"><img src="data:image/webp;base64,{logo64}" alt="STARCOM" style="width:210px;max-width:100%;height:auto;object-fit:contain;"/></div>''',unsafe_allow_html=True)
     st.title("Director Performance")
     st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.4.2")
     st.caption("Confidential · Internal Management Only")
