@@ -122,12 +122,36 @@ def workbook_bytes(s=None):
 def ratio(a,b):
     return a.div(b.where(b>0))
 
+MANUAL_HC_DEPT = "TOTAL COMPANY (MANUAL)"
+
+def with_headcount_overrides(s, overrides):
+    """Add one company-total override per year, retaining original department rows.
+    Overrides are session-local, or persist via export/reupload of the workbook.
+    """
+    out = dict(s)
+    h = s["HEADCOUNT"].copy()
+    for year, (value, verified) in overrides.items():
+        year = int(year)
+        if year not in set(s["REVENUE"]["Year"]) or not np.isfinite(value) or value <= 0:
+            raise ValueError("Manual headcount must be positive for a valid year.")
+        h = h.loc[~(h["Year"].eq(year) & h["Department"].eq(MANUAL_HC_DEPT))]
+        row = pd.DataFrame([{"Year": year, "Department": MANUAL_HC_DEPT,
+                             "Average_HC": float(value), "Status": "ACTUAL" if verified else "ESTIMATE",
+                             "Notes": "Manual company total; overrides department sum for this year."}])
+        h = pd.concat([h, row], ignore_index=True)
+    out["HEADCOUNT"] = h
+    return out
+
 def metrics(s,mode="Actual",comparable_months=None):
     d=s["REVENUE"].copy().sort_values("Year")
     p=s["MANPOWER_COST"].copy()
     p["Manpower_Cost"]=p[COST].sum(axis=1,min_count=1)
     pay=p.groupby("Year")["Manpower_Cost"].sum(min_count=1)
     h=s["HEADCOUNT"].copy()
+    # A manual company total takes precedence; never double-count it with departments.
+    manual = h["Department"].eq(MANUAL_HC_DEPT)
+    manual_years = set(h.loc[manual, "Year"])
+    h = h.loc[manual | ~h["Year"].isin(manual_years)].copy()
     # Unknown/incomplete headcount is never a verified headcount.
     verified=h["Status"].fillna("").astype(str).str.upper().str.strip().eq("ACTUAL")
     h["Verified"]=verified & h["Average_HC"].notna()
@@ -135,7 +159,9 @@ def metrics(s,mode="Actual",comparable_months=None):
     hc_ok=h.groupby("Year")["Verified"].all()
     d["Manpower_Cost"]=d["Year"].map(pay)
     d["Headcount"]=d["Year"].map(hc)
-    d["HC_Verified"]=d["Year"].map(hc_ok).eq(True)
+    d["HC_Verified"]=d["Year"].map(hc_ok).eq(True) & d["Headcount"].gt(0)
+    d["HC_Manual"]=d["Year"].isin(manual_years)
+    d["HC_Status"]=np.select([~d["Headcount"].gt(0),d["HC_Verified"]],["Belum tersedia","Aktual"],default="Estimasi")
     d["Period"]=d["Months_Closed"].astype(int).map(lambda m:f"{m}/12")
     if mode=="Annual Projection": f=12/d["Months_Closed"]
     elif mode=="YTD Comparable":
@@ -146,8 +172,8 @@ def metrics(s,mode="Actual",comparable_months=None):
     d["Gross_Profit"]=d["Revenue"]-d["COGS"]
     d["Gross_Margin"]=ratio(d["Gross_Profit"],d["Revenue"])
     d["MCR"]=ratio(d["Manpower_Cost"],d["Revenue"])
-    d["RPE"]=ratio(d["Revenue"],d["Headcount"].where(d["HC_Verified"]))
-    d["Cost_per_HC"]=ratio(d["Manpower_Cost"],d["Headcount"].where(d["HC_Verified"]))
+    d["RPE"]=ratio(d["Revenue"],d["Headcount"])
+    d["Cost_per_HC"]=ratio(d["Manpower_Cost"],d["Headcount"])
     d["Revenue_per_Payroll"]=ratio(d["Revenue"],d["Manpower_Cost"])
     consecutive=d["Year"].diff().eq(1)
     if mode=="Actual": consecutive &= d["Months_Closed"].eq(d["Months_Closed"].shift())
