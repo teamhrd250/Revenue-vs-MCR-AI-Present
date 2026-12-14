@@ -16,7 +16,7 @@ h1 {letter-spacing:-.035em;}
 </style>""",unsafe_allow_html=True)
 st.caption("STARCOM SOLUSINDO  /  STRATEGIC EXECUTIVE PRESENTATION")
 st.title("Director Performance")
-st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.2")
+st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.2.1")
 with st.sidebar:
     st.header("Data & periode")
     file=st.file_uploader("Upload Excel SEP V6.2 / Director Performance",type=["xlsx"])
@@ -44,16 +44,29 @@ if presentation:
     .block-container {max-width: 1800px; padding-top: 1rem;}
     [data-testid="stToolbar"] {display:none;}
     </style>""",unsafe_allow_html=True)
-    st.caption("Mode presentasi: tekan F11 pada keyboard untuk layar penuh browser. Nonaktifkan toggle untuk kembali ke input dan sidebar.")
+    st.caption("Mode presentasi: gunakan tombol ← dan → atau pilih agenda langsung. Tekan F11 untuk layar penuh browser.")
 menu_options=["Executive overview","Income statement","Actual vs RKAP","Business portfolio","Financial health","Profit bridge","Outlook & scenario"]+strategy.MENU+["Data audit"]
+def change_slide(step):
+    index=menu_options.index(st.session_state.get("director_menu",menu_options[0]))
+    st.session_state["director_menu"]=menu_options[max(0,min(len(menu_options)-1,index+step))]
+
 with (st.container() if presentation else st.sidebar):
-    cols=st.columns([1,1,1,2]) if presentation else [st.container() for _ in range(4)]
+    cols=st.columns([1,1,1]) if presentation else [st.container() for _ in range(3)]
     history=cols[0].checkbox("Sertakan historis 2020–2022",value=False,key="director_history")
     years=list(a.index if history else a.index[a.index>=2023])
     current=cols[1].selectbox("Tahun analisis",years,index=len(years)-1,key="director_current",format_func=period_label)
     others=[y for y in years if y<current]
     previous=cols[2].selectbox("Tahun pembanding",others,index=len(others)-1,key="director_previous",format_func=period_label) if others else None
-    menu=cols[3].selectbox("Agenda presentasi",menu_options,key="director_menu")
+    if presentation:
+        active=st.session_state.get("director_menu",menu_options[0])
+        index=menu_options.index(active) if active in menu_options else 0
+        st.caption(f"Agenda Presentasi · Slide {index+1} / {len(menu_options)}")
+        left, center, right=st.columns([1,8,1],gap="small")
+        left.button("←",key="director_prev_slide",help="Slide sebelumnya",disabled=index==0,on_click=change_slide,args=(-1,),use_container_width=True)
+        menu=center.selectbox("Agenda presentasi",menu_options,key="director_menu",label_visibility="collapsed")
+        right.button("→",key="director_next_slide",help="Slide berikutnya",disabled=index==len(menu_options)-1,on_click=change_slide,args=(1,),use_container_width=True)
+    else:
+        menu=st.selectbox("Agenda presentasi",menu_options,key="director_menu")
     st.caption(f"Realisasi {current}: {a.loc[current,'Status']}. Satuan Rp miliar kecuali dinyatakan berbeda.")
 strategy.nav(menu)
 st.caption(f"PERIODE {period_label(current)}" + (f"  |  PEMBANDING {period_label(previous)}" if previous else "") + f"  |  {a.loc[current,'Status'].upper()}")
