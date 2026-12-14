@@ -1,5 +1,8 @@
 """Additional boardroom modules. Money inputs/outputs use Rp juta unless stated."""
 import json, math
+from io import BytesIO
+from datetime import date,datetime
+from openpyxl import load_workbook
 import pandas as pd
 import streamlit as st
 import plotly.express as px
@@ -72,11 +75,45 @@ def normalize_frame(key,frame,template):
     else:
         for c in set(cols)-set(nums): f[c]=f[c].fillna("").astype(str)
     return f[cols]
-def prepare(a,forecast,token):
+INPUT_SHEETS={"hc":"SDM","bu":"BU_COST","project":"PROJECT","cash":"CASH_FLOW","rules":"EWS","plan":"RKAP_2027","action":"ACTION_PLAN"}
+def load_excel_inputs(raw,templates):
+    w=load_workbook(BytesIO(raw),data_only=True,read_only=True,keep_links=False)
+    try:
+        if "FINANCIAL" not in w.sheetnames: return templates
+        result={}
+        for k,name in INPUT_SHEETS.items():
+            s=w[name]; cols,nums=SCHEMAS[k]
+            header=[s.cell(6,c).value for c in range(2,len(cols)+2)]
+            if header!=cols: raise ValueError(f"{name}: header kolom berubah. Gunakan template asli.")
+            rows=[]
+            for i,row in enumerate(s.iter_rows(min_row=7,max_col=len(cols)+1,values_only=True),7):
+                vals=list(row[1:])
+                if all(v is None or v=="" for v in vals): continue
+                for j,col in enumerate(cols):
+                    v=vals[j]
+                    if v is None or v=="": vals[j]=None; continue
+                    if col in nums:
+                        if isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v): raise ValueError(f"{name} baris {i}: {col} harus angka atau kosong.")
+                    elif isinstance(v,(datetime,date)): vals[j]=v.strftime("%Y-%m-%d")
+                    elif col not in ["Year"]: vals[j]=str(v)
+                rows.append(vals)
+                if len(rows)>10000: raise ValueError(f"{name}: maksimal 10000 baris input.")
+            frame=pd.DataFrame(rows,columns=cols)
+            if k in FIXED:
+                ids=FIXED[k]
+                actual=set(map(tuple,frame[ids].values.tolist()))
+                expected=set(map(tuple,templates[k][ids].values.tolist()))
+                if actual!=expected or frame[ids].duplicated().any(): raise ValueError(f"{name}: daftar ID/tahun wajib utuh, tanpa duplikat.")
+            result[k]=normalize_frame(k,frame,templates[k])
+        return result
+    finally: w.close()
+
+def prepare(a,forecast,token,raw=None):
     templates=initial(a,forecast)
     if st.session_state.get("strategy_token")!=token:
+        imported=load_excel_inputs(raw,templates) if raw is not None else templates
         st.session_state["strategy_token"]=token
-        st.session_state["strategy_data"]=templates
+        st.session_state["strategy_data"]=imported
         st.session_state["strategy_bases"]={}
         st.session_state["strategy_epoch"]=0
         st.session_state["strategy_last_menu"]=None
