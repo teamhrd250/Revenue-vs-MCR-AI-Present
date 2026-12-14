@@ -17,7 +17,7 @@ h1 {letter-spacing:-.035em;}
 </style>""",unsafe_allow_html=True)
 st.caption("STARCOM SOLUSINDO  /  STRATEGIC EXECUTIVE PRESENTATION")
 st.title("Director Performance")
-st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.2.2")
+st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.2.3")
 with st.sidebar:
     st.header("Data & periode")
     file=st.file_uploader("Upload Excel SEP V6.2 / Director Performance",type=["xlsx"])
@@ -44,8 +44,9 @@ if presentation:
     [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] {display:none !important;}
     .block-container {max-width: 1800px; padding-top: 1rem;}
     [data-testid="stToolbar"] {display:none;}
+    .st-key-director_keyboard_triggers, .st-key-director_prev_slide, .st-key-director_next_slide {display:none !important;}
     </style>""",unsafe_allow_html=True)
-    st.caption("Mode presentasi: tekan ← / → di keyboard atau gunakan tombol di layar. Pilih agenda langsung jika diperlukan. F11 untuk layar penuh.")
+    st.caption("Mode presentasi: tekan ← / → di keyboard atau pilih agenda langsung. F11 untuk layar penuh.")
 menu_options=["Executive overview","Income statement","Actual vs RKAP","Business portfolio","Financial health","Profit bridge","Outlook & scenario"]+strategy.MENU+["Data audit"]
 def change_slide(step):
     index=menu_options.index(st.session_state.get("director_menu",menu_options[0]))
@@ -62,15 +63,16 @@ with (st.container() if presentation else st.sidebar):
         active=st.session_state.get("director_menu",menu_options[0])
         index=menu_options.index(active) if active in menu_options else 0
         st.caption(f"Agenda Presentasi · Slide {index+1} / {len(menu_options)}")
-        left, center, right=st.columns([1,8,1],gap="small")
-        left.button("←",key="director_prev_slide",help="Slide sebelumnya",disabled=index==0,on_click=change_slide,args=(-1,),use_container_width=True)
-        menu=center.selectbox("Agenda presentasi",menu_options,key="director_menu",label_visibility="collapsed")
-        right.button("→",key="director_next_slide",help="Slide berikutnya",disabled=index==len(menu_options)-1,on_click=change_slide,args=(1,),use_container_width=True)
+        menu=st.selectbox("Agenda presentasi",menu_options,key="director_menu",label_visibility="collapsed")
+        # Hidden callback widgets are a bridge from the browser keyboard to Streamlit state.
+        with st.container(key="director_keyboard_triggers"):
+            st.button("←",key="director_prev_slide",disabled=index==0,on_click=change_slide,args=(-1,))
+            st.button("→",key="director_next_slide",disabled=index==len(menu_options)-1,on_click=change_slide,args=(1,))
     else:
         menu=st.selectbox("Agenda presentasi",menu_options,key="director_menu")
     st.caption(f"Realisasi {current}: {a.loc[current,'Status']}. Satuan Rp miliar kecuali dinyatakan berbeda.")
 # Attach the keyboard controller only in presentation mode.
-# It activates the existing buttons so keyboard and click navigation use identical state.
+# It activates hidden callback widgets; only the agenda selector is visible.
 if presentation:
     components.html("""
 <script>
@@ -98,9 +100,9 @@ if presentation:
             const main = doc.querySelector('[data-testid="stMain"]') || doc;
             const button = main.querySelector('.st-key-' + key + ' button') ||
                 Array.from(main.querySelectorAll('button')).find(
-                    el => el.textContent.trim() === label && el.getClientRects().length > 0
+                    el => el.textContent.trim() === label
                 );
-            if (!button || !button.getClientRects().length) return;
+            if (!button) return;
             event.preventDefault();
             if (!button.disabled && button.getAttribute("aria-disabled") !== "true") button.click();
         };
@@ -112,7 +114,7 @@ if presentation:
         doc.addEventListener("keydown", handler, true);
         window.addEventListener("pagehide", cleanup, { once: true });
     } catch (error) {
-        // In restrictive browser embeds, the visible navigation buttons still work.
+        // In restrictive browser embeds, the agenda dropdown still works.
         console.warn("Presentation keyboard navigation unavailable in this browser embed.", error);
     }
 })();
