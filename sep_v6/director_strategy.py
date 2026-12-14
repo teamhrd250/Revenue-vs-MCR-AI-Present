@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 import plotly.express as px
 from director_core import SEGMENTS
+import director_visuals as viz
 
 MENU=["SDM & productivity","BU & project profitability","Cash flow","Early warning system","RKAP 2027","Strategic recommendation","Management action plan"]
 NAN=float("nan")
@@ -266,15 +267,15 @@ def display(df, money_cols=(), pct_cols=()):
     for c in pct_cols:
         if c in f: f[c]=f[c].map(percent)
     st.dataframe(f,use_container_width=True)
-def graph(df,fields,title,unit="Rp miliar"):
+def graph(df,fields,title,unit="Rp miliar",kind="bar"):
     t=df[fields].apply(pd.to_numeric,errors="coerce")
     if unit=="Rp miliar": t=t/1000
     t.index=t.index.astype(str).map(lambda x:"2026 YTD" if x=="2026" else x); t.index.name="Periode"
     long=t.reset_index().melt(id_vars="Periode",var_name="Indikator",value_name="Nilai").dropna()
     if long.empty: st.info("Data belum tersedia untuk grafik ini."); return
-    fig=px.bar(long,x="Periode",y="Nilai",color="Indikator",barmode="group",text_auto=".2f")
+    fig=(px.line(long,x="Periode",y="Nilai",color="Indikator",markers=True,color_discrete_sequence=viz.PALETTE) if kind=="line" else px.bar(long,x="Periode",y="Nilai",color="Indikator",barmode="group",text_auto=".2f",color_discrete_sequence=viz.PALETTE))
     fig.update_layout(title=title,yaxis_title=unit,xaxis_title=None,legend_title=None,height=360)
-    st.plotly_chart(fig,use_container_width=True)
+    viz.show(fig)
 def render(menu,a,b,forecast,current,previous,templates,presentation=False):
     data=st.session_state["strategy_data"]
     nav(menu)
@@ -286,8 +287,9 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
             edit("hc",templates["hc"])
         h=hc_calc(data["hc"],a); r=h.loc[current]
         for c,k,v in zip(st.columns(4),["RPE","MCR","Rata-rata headcount","Biaya SDM"],[money(r.RPE),percent(r["MCR %"]),f"{r['Rata-rata HC']:.1f}" if math.isfinite(r["Rata-rata HC"]) else "—",money(r["Biaya SDM"])]): c.metric(k,v)
-        graph(h.loc[2023:],["RPE","GP per HC","Cost per HC"],"Produktivitas per karyawan")
-        graph(h.loc[2023:],["MCR %"],"Manpower cost ratio","%")
+        graph(h.loc[2023:],["RPE","GP per HC","Cost per HC"],"Produktivitas per karyawan",kind="line")
+        graph(h.loc[2023:],["MCR %"],"Manpower cost ratio","%",kind="line")
+        viz.scatter_hc(h.loc[2023:])
         display(h,["Revenue","Gross Profit","Biaya SDM","RPE","GP per HC","Cost per HC"],["MCR %"])
         st.caption("2026 adalah YTD Jan–Okt (10 bulan); HC dan biaya harus sesuai cutoff. Revenue/GP 2026 dari FINANCIAL jika tersedia. Perbandingan RPE nominal dengan FY tidak setara periode.")
     elif menu=="BU & project profitability":
@@ -320,6 +322,7 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
             p=p[valid & ~dup].copy()
         display(p,PROJECT_NUM[1:]+["Gross Profit","Profit"],["Margin %"])
         if not p.empty:
+            viz.project_matrix(p)
             q=p.groupby("BU")[["Revenue (Rp juta)","Gross Profit","Profit"]].sum(min_count=1)
             graph(q,["Revenue (Rp juta)","Gross Profit","Profit"],"Ringkasan proyek yang diinput")
             for k in ["Revenue (Rp juta)","Gross Profit","Profit"]:
@@ -350,6 +353,11 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         if menu=="Early warning system":
             counts=risks.Status.value_counts()
             for c,k in zip(st.columns(4),["Critical","Warning","Normal","Data belum tersedia"]): c.metric(k,int(counts.get(k,0)))
+            earlier=None
+            if previous is not None:
+                older=[y for y in a.index if y<previous]
+                earlier=warn_calc(a,b,previous,max(older) if older else None,h,cash,data["rules"])
+            viz.heatmap(risks,earlier,[viz.period(previous),viz.period(current)] if earlier is not None else [viz.period(current)])
             colored=risks.copy()
             icons={"Critical":"🔴 Critical","Warning":"🟡 Warning","Normal":"🟢 Normal"}
             colored["Status"]=colored.Status.map(lambda v:icons.get(v,"⚪ "+v))
@@ -382,6 +390,7 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
             if presentation: st.dataframe(filled,use_container_width=True,hide_index=True)
             if not filled.empty:
                 dates=pd.to_datetime(filled["Deadline (YYYY-MM-DD)"],format="%Y-%m-%d",errors="coerce")
+                viz.action_visual(filled,dates)
                 invalid=(filled["Deadline (YYYY-MM-DD)"].str.strip().ne("") & dates.isna())
                 if invalid.any(): st.warning("Deadline tidak valid; gunakan YYYY-MM-DD.")
                 if ((filled["Progress %"]<0)|(filled["Progress %"]>100)).any(): st.warning("Progress harus 0–100.")
@@ -395,5 +404,6 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         if not presentation: edit("plan",templates["plan"])
         t=scenarios(data["plan"],base)
         graph(t,["Revenue","Gross Profit","Net Profit"],"Perbandingan tiga skenario 2027")
+        graph(t,["Gross margin %","Net margin %"],"Perbandingan kualitas margin antar skenario","%")
         display(t,["NETCO","OMG","ITSOL","Revenue","COGS","Gross Profit","OPEX","EBIT","EBITDA","PBT","Net Profit","RPE"],["Gross margin %","Net margin %","MCR %"])
         st.caption("OPEX termasuk depresiasi, EBITDA = EBIT + depresiasi (opsional; tidak melebihi OPEX). Pajak ilustratif atas laba positif. MCR/RPE membutuhkan input biaya SDM/HC, bukan asumsi otomatis. Cash flow dan neraca 2027 tidak diproyeksikan tanpa asumsi tambahan.")
