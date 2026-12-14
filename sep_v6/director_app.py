@@ -29,27 +29,32 @@ with st.container(key="starcom_brand"):
     logo64=base64.b64encode(viz.LOGO).decode("ascii")
     st.markdown(f'''<div style="display:flex;justify-content:flex-end;width:100%;"><img src="data:image/webp;base64,{logo64}" alt="STARCOM" style="width:210px;max-width:100%;height:auto;object-fit:contain;"/></div>''',unsafe_allow_html=True)
     st.title("Director Performance")
-    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.4.2")
+    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.5")
     st.caption("Confidential · Internal Management Only")
 with st.sidebar:
     st.header("Data & periode")
-    file=st.file_uploader("Upload Excel SEP V6.2 / Director Performance",type=["xlsx"])
+    file=st.file_uploader("Upload Excel SEP V6.2 Complete / Director Performance (format awal)",type=["xlsx"])
     st.caption("Data dibaca untuk sesi ini; tidak ditulis ke repository atau database.")
 if not file:
-    st.info("Upload SEP_V6_2_Complete_Input_Template.xlsx (satu file untuk semua menu), atau Director Performance versi lama.")
+    st.info("Dua format didukung: SEP_V6_2_Complete_Input_Template.xlsx dan Director Performance 2023 - 2025 v3.xlsx. Data yang belum tersedia tidak diisi nol.")
     st.markdown("### Agenda management review")
     st.write("Executive overview · Income statement · Actual vs RKAP · Business portfolio · Financial health · Profit bridge · Outlook & scenario · SDM & productivity · BU & project profitability · Cash flow · Early warning system · RKAP 2027 · Strategic recommendation · Management action plan · Data audit")
     st.stop()
 try:
     a,b,forecast,notes=load_director(file.getvalue())
 except Exception as e:
-    st.error(f"Excel tidak dapat dibaca: {e}")
+    st.warning(f"Workbook belum dapat dibuka: {e}. Gunakan salah satu format yang didukung.")
     st.stop()
 try:
     templates=strategy.prepare(a,forecast,hashlib.sha256(file.getvalue()).hexdigest(),file.getvalue())
-except Exception as e:
-    st.error(f"Input tambahan tidak dapat dibaca: {e}")
-    st.stop()
+except Exception:
+    # Optional modules must not stop access to the validated financial data.
+    templates=strategy.prepare(a,forecast,hashlib.sha256(file.getvalue()).hexdigest()+"-optional-fallback",None)
+    st.session_state["strategy_import_notes"]=["Input tambahan belum dapat dibaca; disiapkan untuk pengisian manual."]
+notes=notes+st.session_state.get("strategy_import_notes",[])
+st.success(f"Excel berhasil dibaca: {getattr(file,'name','Workbook Excel')}")
+st.caption("Data kosong atau tidak valid ditampilkan —. Lihat Data audit untuk rincian; menu lainnya tetap dapat dibuka.")
+
 def period_label(y): return "2026 YTD Jan–Okt" if y==2026 else str(y)
 presentation=st.toggle("Mode presentasi",key="director_presentation")
 if presentation:
@@ -69,7 +74,9 @@ with (st.container() if presentation else st.sidebar):
     cols=st.columns([1,1,1]) if presentation else [st.container() for _ in range(3)]
     history=cols[0].checkbox("Sertakan historis 2020–2022",value=False,key="director_history")
     years=list(a.index if history else a.index[a.index>=2023])
-    current=cols[1].selectbox("Tahun analisis",years,index=len(years)-1,key="director_current",format_func=period_label)
+    populated=[y for y in years if a.loc[y,["Revenue","Net Profit","Gross Profit","Total Assets"]].notna().any()]
+    default_year=populated[-1] if populated else years[-1]
+    current=cols[1].selectbox("Tahun analisis",years,index=years.index(default_year),key="director_current",format_func=period_label)
     others=[y for y in years if y<current]
     previous=cols[2].selectbox("Tahun pembanding",others,index=len(others)-1,key="director_previous",format_func=period_label) if others else None
     if presentation:
@@ -271,22 +278,25 @@ elif menu=="Outlook & scenario":
         if 2026 in a.index:
             st.dataframe((100*t["Actual 2026 YTD Jan–Okt"]/t["Forecast 2026"].where(t["Forecast 2026"]>0)).map(lambda n:fmt(n,"pct")).rename("Actual YTD / Forecast FY (%)"),use_container_width=True)
             st.caption("Rasio kumulatif terhadap forecast setahun penuh, bukan pencapaian RKAP YTD.")
-        st.caption("Rp miliar. Forecast berasal dari Income Statement Analysis kolom P (DES 26 (F)).")
+        st.caption("Rp miliar. Forecast berasal dari FINANCIAL kolom Forecast atau Income Statement Analysis (DES 26 (F)).")
     else: st.info("Forecast tidak ditemukan.")
     st.subheader("Simulasi target / asumsi management")
     base=forecast if forecast else a.loc[2025 if 2025 in a.index else current].to_dict()
-    required=["Revenue","Gross Profit Margin","Operating Expenses","Non-operating Net"]
-    if not all(math.isfinite(base.get(k,float("nan"))) for k in required) or base["Revenue"]<0:
-        st.warning("Basis simulasi belum lengkap: lengkapi revenue, margin, beban usaha, dan non-operating net pada forecast/FY.")
-        st.stop()
+    def base_value(k,scale=1,nonnegative=False):
+        v=base.get(k,float("nan"))
+        return float(v/scale) if math.isfinite(v) and (not nonnegative or v>=0) else None
     c,d,e=st.columns(3)
-    revenue=c.number_input("Revenue – Rp miliar",min_value=0.,value=float(base["Revenue"]/1000),step=1.)
-    gm=d.slider("Gross margin (%)",0.,100.,float(max(0,min(100,base["Gross Profit Margin"]))),.1)
-    opex=e.number_input("Beban usaha – Rp miliar (termasuk depresiasi)",min_value=0.,value=float(max(0,base["Operating Expenses"]/1000)),step=.5)
-    other=st.number_input("Pendapatan / beban di luar usaha neto – Rp miliar",value=float(base["Non-operating Net"]/1000),step=.5)
+    revenue=c.number_input("Revenue – Rp miliar",min_value=0.,value=base_value("Revenue",1000,True),step=1.)
+    gm_default=base_value("Gross Profit Margin")
+    gm=d.number_input("Gross margin (%)",max_value=100.,value=gm_default if gm_default is not None and gm_default<=100 else None,step=.1)
+    opex=e.number_input("Beban usaha – Rp miliar (termasuk depresiasi)",min_value=0.,value=base_value("Operating Expenses",1000,True),step=.5)
+    other=st.number_input("Pendapatan / beban di luar usaha neto – Rp miliar",value=base_value("Non-operating Net",1000),step=.5)
     rate=st.slider("Asumsi pajak efektif atas laba positif (%)",0.,50.,22.)
-    gp=revenue*gm/100; ebit=gp-opex; pbt=ebit+other; np=pbt-max(0,pbt)*rate/100
-    for c,k,v in zip(st.columns(4),["Gross Profit","EBIT","Profit Before Tax","Net Profit"],[gp,ebit,pbt,np]): c.metric(k,fmt(v*1000))
+    if all(v is not None and math.isfinite(v) for v in [revenue,gm,opex,other]):
+        gp=revenue*gm/100; ebit=gp-opex; pbt=ebit+other; np=pbt-max(0,pbt)*rate/100
+        for c,k,v in zip(st.columns(4),["Gross Profit","EBIT","Profit Before Tax","Net Profit"],[gp,ebit,pbt,np]): c.metric(k,fmt(v*1000))
+    else:
+        st.info("Lengkapi asumsi yang masih kosong untuk menghitung skenario. Tidak ada nilai yang otomatis dianggap nol.")
     st.caption("Skenario ilustratif, bukan target disetujui, bukan perhitungan pajak formal. Tidak memproyeksikan arus kas atau neraca.")
 elif menu in strategy.MENU:
     strategy.render(menu,a,b,forecast,current,previous,templates,presentation)
@@ -294,7 +304,11 @@ elif menu=="Data audit":
     st.write("**Sumber:** Template terpadu FINANCIAL/RKAP atau Director Performance (Income Statement Analysis, FS 2023-2025, Audited vs RKAP). Input tambahan dari sheet SDM, BU_COST, PROJECT, CASH_FLOW, EWS, RKAP_2027 dan ACTION_PLAN.")
     st.write("Nilai dibaca dari cached Excel. Rasio, perubahan dan profit bridge dihitung ulang. Nilai kosong tidak diganti nol. Persentase dengan basis nol/negatif tidak dihitung. Rp juta dikonversi menjadi Rp miliar pada dashboard; produktivitas per orang tetap Rp juta/orang.")
     st.write("2020–2024 audited berdasarkan label; 2025 in-house, 2026 aktual Jan–Okt dan forecast FY terpisah. Klasifikasi unit dan biaya historis dapat berbeda.")
-    for n in notes: st.warning(n)
+    for n in notes:
+        if any(k in n.lower() for k in ["selisih rp","ganda","tidak terverifikasi","tidak sesuai","formula error","non-numerik","nonnumerik","bukan angka"]):
+            st.warning(n)
+        else:
+            st.info(n)
     if not notes: st.success("Rekonsiliasi utama tidak menemukan selisih material pada pengujian sederhana.")
     st.download_button("Unduh data realisasi (CSV, Rp juta)",a.to_csv().encode("utf-8-sig"),"director_actual.csv","text/csv")
     st.download_button("Unduh RKAP (CSV, Rp juta)",b.to_csv().encode("utf-8-sig"),"director_rkap.csv","text/csv")

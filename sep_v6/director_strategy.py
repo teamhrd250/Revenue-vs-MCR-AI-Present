@@ -78,42 +78,83 @@ def normalize_frame(key,frame,template):
         for c in set(cols)-set(nums): f[c]=f[c].fillna("").astype(str)
     return f[cols]
 INPUT_SHEETS={"hc":"SDM","bu":"BU_COST","project":"PROJECT","cash":"CASH_FLOW","rules":"EWS","plan":"RKAP_2027","action":"ACTION_PLAN"}
-def load_excel_inputs(raw,templates):
+def empty_input(key,template):
+    """Return editable schema with known IDs and unknown values, not fabricated inputs."""
+    if key in FIXED:
+        out=template[FIXED[key]].copy()
+        for c in SCHEMAS[key][0]:
+            if c not in out:out[c]=NAN
+        return normalize_frame(key,out,template)
+    return normalize_frame(key,pd.DataFrame(columns=SCHEMAS[key][0]),template)
+
+def load_excel_inputs(raw,templates,notes=None):
+    notes=notes if notes is not None else []
     w=load_workbook(BytesIO(raw),data_only=True,read_only=True,keep_links=False)
     try:
-        if "FINANCIAL" not in w.sheetnames: return templates
+        if not any(n in w.sheetnames for n in ("FINANCIAL","PANDUAN","RKAP")):
+            notes.append("Format awal: sheet SDM, biaya BU, proyek, cash flow dan action plan belum tersedia; gunakan input manual. Ambang EWS dan skenario bawaan hanya ilustrasi.")
+            return templates
         result={}
         for k,name in INPUT_SHEETS.items():
-            s=w[name]; cols,nums=SCHEMAS[k]
-            header=[s.cell(6,c).value for c in range(2,len(cols)+2)]
-            if header!=cols: raise ValueError(f"{name}: header kolom berubah. Gunakan template asli.")
-            rows=[]
-            for i,row in enumerate(s.iter_rows(min_row=7,max_col=len(cols)+1,values_only=True),7):
-                vals=list(row[1:])
-                if all(v is None or v=="" for v in vals): continue
-                for j,col in enumerate(cols):
-                    v=vals[j]
-                    if v is None or v=="": vals[j]=None; continue
-                    if col in nums:
-                        if isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v): raise ValueError(f"{name} baris {i}: {col} harus angka atau kosong.")
-                    elif isinstance(v,(datetime,date)): vals[j]=v.strftime("%Y-%m-%d")
-                    elif col not in ["Year"]: vals[j]=str(v)
-                rows.append(vals)
-                if len(rows)>10000: raise ValueError(f"{name}: maksimal 10000 baris input.")
-            frame=pd.DataFrame(rows,columns=cols)
-            if k in FIXED:
-                ids=FIXED[k]
-                actual=set(map(tuple,frame[ids].values.tolist()))
-                expected=set(map(tuple,templates[k][ids].values.tolist()))
-                if actual!=expected or frame[ids].duplicated().any(): raise ValueError(f"{name}: daftar ID/tahun wajib utuh, tanpa duplikat.")
-            result[k]=normalize_frame(k,frame,templates[k])
+            cols,nums=SCHEMAS[k]
+            template=templates[k]
+            result[k]=empty_input(k,template)
+            if name not in w.sheetnames:
+                notes.append(f"{name}: sheet tidak tersedia; menu tetap bisa diisi manual.")
+                continue
+            try:
+                sheet=w[name]
+                header=next(sheet.iter_rows(min_row=6,max_row=6,max_col=min(sheet.max_column or 100,100),values_only=True),())
+                positions={c:[i for i,v in enumerate(header) if i>=1 and str(v or "").strip()==c] for c in cols}
+                mapping={c:ix[0] for c,ix in positions.items() if len(ix)==1}
+                unavailable=[c for c in cols if c not in mapping]
+                if unavailable:
+                    notes.append(f"{name}: kolom kosong/hilang/ganda: "+", ".join(unavailable)+". Nilai terkait tidak dihitung.")
+                required=FIXED.get(k,[])
+                if any(c not in mapping for c in required) or not mapping:
+                    notes.append(f"{name}: kolom identitas tidak lengkap; disiapkan untuk input manual.")
+                    continue
+                rows=[]; invalid=0
+                for i,row in enumerate(sheet.iter_rows(min_row=7,max_col=max(mapping.values())+1,values_only=True),7):
+                    vals=[row[mapping[c]] if c in mapping and mapping[c]<len(row) else None for c in cols]
+                    if all(v is None or v=="" for v in vals):continue
+                    for j,col in enumerate(cols):
+                        v=vals[j]
+                        if v is None or v=="": vals[j]=None;continue
+                        if col in nums or col=="Year":
+                            if isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v):
+                                vals[j]=None;invalid+=1
+                        elif isinstance(v,(datetime,date)): vals[j]=v.strftime("%Y-%m-%d")
+                        else: vals[j]=str(v).strip()
+                    rows.append(vals)
+                    if len(rows)>=10000:
+                        notes.append(f"{name}: batas 10.000 baris tercapai; periksa apakah data selebihnya perlu dipisah.")
+                        break
+                if invalid:notes.append(f"{name}: {invalid} nilai bukan angka/formula error dikosongkan.")
+                frame=pd.DataFrame(rows,columns=cols)
+                if k in FIXED:
+                    ids=FIXED[k]
+                    if "Year" in ids:frame["Year"]=pd.to_numeric(frame["Year"],errors="coerce")
+                    dup=frame[ids].duplicated(keep=False)
+                    if dup.any():notes.append(f"{name}: {int(dup.sum())} baris ID ganda diabaikan untuk menghindari perhitungan dobel.")
+                    frame=frame[~dup].copy()
+                    # Explicit inner join: retain accepted identifiers only. Missing IDs are restored as blank input rows.
+                    accepted=template[ids].merge(frame,on=ids,how="inner")
+                    if len(accepted)<len(template):notes.append(f"{name}: {len(template)-len(accepted)} baris identitas belum tersedia; disiapkan kosong.")
+                    if len(accepted)<len(frame):notes.append(f"{name}: {len(frame)-len(accepted)} baris ID di luar template diabaikan.")
+                    frame=accepted
+                result[k]=normalize_frame(k,frame,template)
+            except Exception:
+                notes.append(f"{name}: struktur data tidak dapat dibaca; menu disiapkan untuk input manual. Sheet lain tetap diproses.")
         return result
-    finally: w.close()
+    finally:w.close()
 
 def prepare(a,forecast,token,raw=None):
     templates=initial(a,forecast)
     if st.session_state.get("strategy_token")!=token:
-        imported=load_excel_inputs(raw,templates) if raw is not None else templates
+        import_notes=[]
+        imported=load_excel_inputs(raw,templates,import_notes) if raw is not None else templates
+        st.session_state["strategy_import_notes"]=import_notes
         st.session_state["strategy_token"]=token
         st.session_state["strategy_data"]=imported
         st.session_state["strategy_bases"]={}
@@ -250,8 +291,8 @@ def warn_calc(a,b,y,prior,h,cash,rules):
     for _,r in rules.iterrows():
         k=r.Indikator; v=values.get(k,NAN); w=num(r.Warning); c=num(r.Critical)
         valid=r.Arah in ("Min","Max") and math.isfinite(w) and math.isfinite(c) and (c<w if r.Arah=="Min" else c>w)
-        if not valid: status="Threshold tidak valid"
-        elif not math.isfinite(v): status="Data belum tersedia"
+        if not math.isfinite(v) or not math.isfinite(w) or not math.isfinite(c): status="Data belum tersedia"
+        elif not valid: status="Threshold tidak valid"
         elif (v<c if r.Arah=="Min" else v>c): status="Critical"
         elif (v<w if r.Arah=="Min" else v>w): status="Warning"
         else: status="Normal"

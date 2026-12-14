@@ -55,110 +55,203 @@ def derived(d):
         d['ROA (ending balance)']=100*positive_div(d['Net Profit'],d['Total Assets'])
         d['ROE (ending balance)']=100*positive_div(d['Net Profit'],d['Equity'])
     return d
+# Compatibility layer: missing rows/columns/sheets remain unknown, never zero.
+UNIFIED_FIN_KEYS=list(IS_ROWS)+list(BS_ROWS)
+UNIFIED_RKAP_KEYS=list(BUDGET_ROWS)+["Income Tax"]
+NAN=float("nan")
+def blank_metrics(keys):
+    return {k:NAN for k in keys}
+def budget_record(q,y):
+    q=q.copy()
+    q.update(Year=y,Status="RKAP YTD Jan-Okt" if y==2026 else "RKAP",
+        **{"Net Profit":q["Profit Before Tax"]+q["Income Tax"],
+        "Operating Expenses":q["Gross Profit"]-q["EBIT"],
+        "Non-operating Net":q["Profit Before Tax"]-q["EBIT"]})
+    return q
+def actual_record(d,y):
+    d=d.copy()
+    d.update(Year=y,Status="Actual YTD Jan-Okt" if y==2026 else "In-house" if y==2025 else "Audited",
+             EBITDA=d["EBIT"]+d["Depreciation"] if y>=2023 else NAN)
+    return d
+def finalize(fin,budget,forecast,notes,years):
+    a=[];b=[]
+    for y in years:
+        d=actual_record(fin.get(y,blank_metrics(UNIFIED_FIN_KEYS)),y)
+        q=budget_record(budget.get(y,blank_metrics(UNIFIED_RKAP_KEYS)),y)
+        label="2026 YTD" if y==2026 else y
+        reconcile(d,label,notes)
+        reconcile(q,label,notes,budget=True)
+        a.append(derived(d));b.append(derived(q))
+    if forecast is not None:
+        forecast=forecast.copy()
+        forecast.update(Year=2026,Status="Forecast",EBITDA=forecast["EBIT"]+forecast["Depreciation"])
+        forecast=derived(forecast)
+    return pd.DataFrame(a).set_index("Year"),pd.DataFrame(b).set_index("Year"),forecast,notes
+def numeric_or_missing(v):
+    return number(v)
+def table_metrics(sheet,keys,statuses,notes):
+    """Map verified year/status header and exact metric name; no positional guessing."""
+    result={y:blank_metrics(keys) for y in statuses}
+    if sheet is None: return result
+    # Template values use Rp juta. Reject changed or missing unit label, not data itself.
+    if str(sheet["B5"].value or "").strip().casefold()!="status / rp juta" or str(sheet["B6"].value or "").strip()!="Metric":
+        notes.append(f"{sheet.title}: header/satuan Rp juta tidak terverifikasi; sheet tidak digunakan.")
+        return result
+    # Read header rows once, allowing missing/reordered year columns.
+    hdr=list(sheet.iter_rows(min_row=5,max_row=6,max_col=min(sheet.max_column or 100,100),values_only=True))
+    if len(hdr)<2: return result
+    st_row,yr_row=hdr; selected={}
+    for y,expected in statuses.items():
+        hits=[i for i,(v,status) in enumerate(zip(yr_row,st_row)) if i>=2 and str(v).strip()==str(y) and str(status or "").strip().casefold()==expected.casefold()]
+        if len(hits)==1: selected[y]=hits[0]
+        else: notes.append(f"{sheet.title}: periode {y} tidak ditemukan atau ganda; nilainya kosong.")
+    if not selected: return result
+    found={}; duplicates=set(); invalid=[]
+    max_col=max(selected.values())+1
+    for row in sheet.iter_rows(min_row=7,max_col=max_col,values_only=True):
+        key=str(row[1] or "").strip() if len(row)>1 else ""
+        if key not in keys: continue
+        if key in found: duplicates.add(key);continue
+        found[key]={}
+        for y,i in selected.items():
+            v=row[i] if i<len(row) else None
+            n=numeric_or_missing(v)
+            if v is not None and str(v).strip()!="" and not math.isfinite(n):
+                invalid.append(f"{key} ({y})")
+            found[key][y]=n
+    missing=[k for k in keys if k not in found]
+    if missing: notes.append(f"{sheet.title}: baris metric belum tersedia: "+", ".join(missing)+".")
+    if duplicates: notes.append(f"{sheet.title}: metric ganda diabaikan: "+", ".join(sorted(duplicates))+".")
+    if invalid: notes.append(f"{sheet.title}: nilai nonnumerik/formula error dianggap kosong: "+", ".join(invalid[:12])+(" …" if len(invalid)>12 else "")+".")
+    for k,values in found.items():
+        if k not in duplicates:
+            for y,v in values.items(): result[y][k]=v
+    return result
+
+def load_unified(w):
+    notes=[]
+    fs=w["FINANCIAL"] if "FINANCIAL" in w.sheetnames else None
+    ps=w["RKAP"] if "RKAP" in w.sheetnames else None
+    if fs is None: notes.append("FINANCIAL tidak tersedia. Nilai aktual/forecast belum dapat dihitung.")
+    if ps is None: notes.append("RKAP tidak tersedia. Pencapaian dan deviasi target belum dapat dihitung.")
+    version=w["PANDUAN"]["B5"].value if "PANDUAN" in w.sheetnames else None
+    if version not in ["SEP_V6.1_INPUT_V1","SEP_V6.2_INPUT_V2"]:
+        notes.append("PANDUAN/versi tidak tersedia atau berbeda. Periode hanya dibaca dari header tahun/status yang terverifikasi.")
+    # The version or explicit YTD header identifies the 10-month period.
+    def has_ytd(s):
+        return s is not None and any(str(v or "").strip() in ("Actual YTD Jan-Okt","RKAP YTD Jan-Okt","2026 YTD")
+            for row in s.iter_rows(min_row=5,max_row=6,max_col=100,values_only=True) for v in row)
+    ytd=version=="SEP_V6.2_INPUT_V2" or has_ytd(fs) or has_ytd(ps)
+    years=list(range(2020,2026))+([2026] if ytd else [])
+    fin_status={**{y:"Audited" if y<2025 else "In-house" for y in range(2020,2026)},2026:"Forecast"}
+    if ytd: fin_status["2026 YTD"]="Actual YTD Jan-Okt"
+    rkap_status={y:"RKAP" if y<2026 else "RKAP YTD Jan-Okt" for y in years}
+    metrics=table_metrics(fs,UNIFIED_FIN_KEYS,fin_status,notes)
+    budget=table_metrics(ps,UNIFIED_RKAP_KEYS,rkap_status,notes)
+    fin={y:metrics["2026 YTD" if y==2026 else y] for y in years}
+    forecast={k:metrics[2026][k] for k in IS_ROWS}
+    if not any(math.isfinite(v) for v in forecast.values()): forecast=None
+    if ytd: notes.append("Actual 2026 dan RKAP 2026 adalah Januari–Oktober. Forecast FY terpisah; data yang belum tersedia tidak diestimasi.")
+    notes.append("Template terpadu: sumber awal 2022 memiliki perbedaan klasifikasi Gross Profit; historis memakai Income Statement Analysis.")
+    return finalize(fin,budget,forecast,notes,years)
+
+def legacy_column(sheet,row,expected,kind=None):
+    if sheet is None:return None
+    max_col=min(sheet.max_column or 100,100)
+    vals=next(sheet.iter_rows(min_row=row,max_row=row,max_col=max_col,values_only=True))
+    kinds=next(sheet.iter_rows(min_row=3,max_row=3,max_col=max_col,values_only=True)) if kind else [None]*len(vals)
+    hits=[i+1 for i,(v,k) in enumerate(zip(vals,kinds)) if str(v or "").strip()==str(expected) and (kind is None or str(k or "").strip()==kind)]
+    if len(hits)!=1:return None
+    from openpyxl.utils import get_column_letter
+    return get_column_letter(hits[0])
+# Expected labels from the original workbook. A shifted/deleted row must never
+# be silently interpreted as a different financial metric.
+LEGACY_LABELS={
+    "Income Statement Analysis": dict(zip(IS_ROWS,[
+        "PENDAPATAN USAHA","Tradding Business Unit (NETCO)","IT Solution Business Unit (ITSOL)",
+        "Network Solution Business Unit (OMG)","HARGA POKOK PENDAPATAN","LABA KOTOR","BEBAN USAHA",
+        "Biaya Administrasi","Biaya Marketing","Biaya Litbang","Biaya Penyusutan","LABA (RUGI) USAHA (EBIT)",
+        "PENDAPATAN (BEBAN) DILUAR USAHA","LABA (RUGI) SEBELUM PAJAK","Pajak Penghasilan",
+        "LABA (RUGI) BERSIH","Penghasilan Komprehensif Lain","LABA KOMPREHENSIF"])),
+    "FS 2023-2025":dict(zip(BS_ROWS,[
+        "Kas dan bank","Piutang usaha","Piutang lain-lain","Persediaan","Uangmuka","Biaya dibayar dimuka",
+        "Aset Lancar Lainnya","Jumlah Aset Lancar","Aset tetap - bersih","Aset tidak lancar lainnya",
+        "Jumlah Aset Tidak Lancar","JUMLAH ASET","Utang bank","Utang usaha","Utang lain-lain",
+        "Beban masih harus dibayar","Utang pajak","Jumlah Liabilitas Jangka Pendek",
+        "Utang bank - bagian jangka panjang","Utang lain-lain","Liabilitas imbalan pasca masa kerja",
+        "Jumlah Liabilitas Jangka Panjang","JUMLAH LIABILITAS","Modal saham","Cadangan umum","Saldo laba","EKUITAS"])),
+    "Audited vs RKAP":dict(zip([*BUDGET_ROWS,"Income Tax"],[
+        "PENDAPATAN","BEBAN POKOK PENDAPATAN","Gross Profit","EBITDA","Depresiasi & Amortisasi",
+        "EBIT","Pretax Profit","Penghasilan Komprehensif Lain","LABA (RUGI) TAHUN BERJALAN",
+        "NETCO (2020 2021 : TRADING)","OMG (2020 2021 : NETSOL)","ITsol","Pajak Bersih"]))
+}
+def read_legacy(sheet,col,rows,scale,notes,group,year):
+    result=blank_metrics(rows)
+    if sheet is None or col is None or not math.isfinite(scale) or scale<=0:
+        if sheet is not None:notes.append(f"{group} {year}: periode/satuan tidak terverifikasi; nilai dikosongkan.")
+        return result
+    from openpyxl.utils import column_index_from_string
+    c=column_index_from_string(col)-1
+    label_col=0 if group=="Income Statement Analysis" else 1
+    grid=list(sheet.iter_rows(min_row=1,max_row=max(rows.values()),max_col=c+1,values_only=True))
+    invalid=[]
+    for k,r in rows.items():
+        row=grid[r-1] if r<=len(grid) else ()
+        actual_label=str(row[label_col] or "").strip().casefold() if label_col<len(row) else ""
+        expected=LEGACY_LABELS[group][k].strip().casefold()
+        if actual_label!=expected:
+            invalid.append(k);continue
+        result[k]=number(row[c])*scale if c<len(row) else NAN
+    if invalid:
+        # Labels are identical for every year's column, so emit this note only once.
+        message=f"{group}: label baris tidak sesuai/hilang; metric dikosongkan: "+", ".join(invalid)+"."
+        if message not in notes:notes.append(message)
+    return result
+
 def load_director(raw):
     w=load_workbook(BytesIO(raw),data_only=True,read_only=True,keep_links=False)
     try:
-        if "FINANCIAL" in w.sheetnames or "PANDUAN" in w.sheetnames:
+        if any(n in w.sheetnames for n in ("FINANCIAL","PANDUAN","RKAP")):
             return load_unified(w)
-        names=['Income Statement Analysis','FS 2023-2025','Audited vs RKAP']
-        if not all(n in w.sheetnames for n in names):
-            raise ValueError('Format tidak sesuai Director Performance v3; tiga sheet sumber wajib tersedia.')
-        s,f,b=[w[n] for n in names]
-        if s['A4'].value!='PENDAPATAN USAHA' or b['B6'].value!='PENDAPATAN' or str(f['B51'].value).strip()!='JUMLAH ASET':
-            raise ValueError('Struktur baris telah berubah. Gunakan format sumber yang sama.')
-        scale=number(s['A1'].value)/1e6
-        if not math.isfinite(scale) or scale<=0 or number(b['A1'].value)!=number(s['A1'].value):
-            raise ValueError('Satuan rupiah sumber tidak valid atau tidak konsisten.')
-        a=[]; p=[]; notes=[]
-        for y,ic,fc,bc in zip(range(2020,2026),'BDFHJN','CDEFGH','DGJMPR'):
-            expected=f"{'INHOUSE' if y==2025 else 'AUDITED'} DES {str(y)[-2:]}"
-            if str(s[f'{ic}2'].value).strip()!=expected or f[f'{fc}4'].value!=y or b[f'{bc}4'].value!=y or str(b[f'{bc}3'].value).strip()!='RKAP':
-                raise ValueError(f'Header sumber tahun {y} tidak sesuai.')
-            d=read(s,ic,IS_ROWS,scale)
-            d.update(read(f,fc,BS_ROWS,scale))
-            d['EBITDA']=d['EBIT']+d['Depreciation'] if y>=2023 else float('nan')
-            d['Year']=y; d['Status']='In-house' if y==2025 else 'Audited'
-            reconcile(d,d["Year"] if d["Year"]!=2026 else "2026 YTD",notes)
-            old_gp=number(f[f'{fc}9'].value)*scale
-            if abs(old_gp-d['Gross Profit'])>1: notes.append(f'{y}: Gross Profit FS berbeda dari Income Statement Analysis; aplikasi memakai Income Statement Analysis.')
-            if not math.isfinite(d['Revenue']) or not math.isfinite(d['Net Profit']):
-                raise ValueError(f'Nilai utama {y} tidak tersedia. Hitung ulang dan simpan Excel sebelum upload.')
-            a.append(derived(d))
-            q=read(b,bc,BUDGET_ROWS,scale)
-            tax=abs(number(b[f'{bc}18'].value)*scale)
-            q.update({'Income Tax':-tax,'Net Profit':q['Profit Before Tax']-tax,'Operating Expenses':q['Gross Profit']-q['EBIT'],'Non-operating Net':q['Profit Before Tax']-q['EBIT'],'Year':y,'Status':'RKAP'})
-            reconcile(q,q["Year"] if q["Year"]!=2026 else "2026 YTD",notes,budget=True)
-            p.append(derived(q))
-        forecast=read(s,'P',IS_ROWS,scale)
-        forecast.update({'Year':2026,'Status':'Forecast','EBITDA':float('nan')})
-        if str(s['P2'].value).strip()!='DES 26 (F)' or not math.isfinite(forecast['Revenue']): forecast=None
-        else: forecast=derived(forecast)
-        return pd.DataFrame(a).set_index('Year'),pd.DataFrame(p).set_index('Year'),forecast,notes
-    finally: w.close()
-
-# Simplified single-upload template. Financial amounts are all in Rp juta.
-UNIFIED_FIN_KEYS=list(IS_ROWS)+list(BS_ROWS)
-UNIFIED_RKAP_KEYS=list(BUDGET_ROWS)+["Income Tax"]
-def table_metrics(s, keys, years):
-    if s["B6"].value!="Metric": raise ValueError(f"{s.title}: header B6 harus Metric.")
-    if [s.cell(6,3+i).value for i in range(len(years))]!=years:
-        raise ValueError(f"{s.title}: kolom tahun tidak sesuai template.")
-    records={}
-    for row in s.iter_rows(min_row=7,max_col=2+len(years),values_only=True):
-        key=row[1]
-        if key is None or key not in keys: continue
-        if key in records: raise ValueError(f"{s.title}: metric ganda {key}")
-        values=row[2:]
-        for y,v in zip(years,values):
-            if v is not None and not math.isfinite(number(v)):
-                raise ValueError(f"{s.title}: {key} {y} harus angka atau kosong; simpan ulang jika formula belum dihitung.")
-        records[key]=[number(v) for v in values]
-    if set(records)!=set(keys): raise ValueError(f"{s.title}: metric hilang: "+", ".join(set(keys)-set(records)))
-    return {y:{k:records[k][i] for k in keys} for i,y in enumerate(years)}
-def load_unified(w):
-    required=["PANDUAN","FINANCIAL","RKAP","SDM","BU_COST","PROJECT","CASH_FLOW","EWS","RKAP_2027","ACTION_PLAN"]
-    if not all(n in w.sheetnames for n in required): raise ValueError("Template SEP kurang sheet: "+", ".join(n for n in required if n not in w.sheetnames))
-    version=w["PANDUAN"]["B5"].value
-    if version not in ["SEP_V6.1_INPUT_V1","SEP_V6.2_INPUT_V2"]: raise ValueError("Versi template tidak dikenali.")
-    ytd=version=="SEP_V6.2_INPUT_V2"
-    ys=list(range(2020,2027)); fs=w["FINANCIAL"]; ps=w["RKAP"]
-    expected=["Audited"]*5+["In-house","Forecast"]
-    if [fs.cell(5,3+i).value for i in range(7)]!=expected:
-        raise ValueError("Status periode FINANCIAL berubah; gunakan Audited 2020–24, In-house 2025 dan Forecast 2026.")
-    if ytd and (fs["J5"].value!="Actual YTD Jan-Okt" or ps["I5"].value!="RKAP YTD Jan-Okt"):
-        raise ValueError("Status actual/RKAP 2026 YTD tidak sesuai template.")
-    f=table_metrics(fs,UNIFIED_FIN_KEYS,ys+(["2026 YTD"] if ytd else []))
-    p=table_metrics(ps,UNIFIED_RKAP_KEYS,ys[:-1]+([2026] if ytd else []))
-    a=[]; b=[]; notes=[]
-    for y in ys[:-1]:
-        d=f[y].copy()
-        d.update(Year=y,Status=expected[y-2020],EBITDA=d["EBIT"]+d["Depreciation"] if y>=2023 else float("nan"))
-        if not math.isfinite(d["Revenue"]) or not math.isfinite(d["Net Profit"]):
-            raise ValueError(f"FINANCIAL: Revenue dan Net Profit {y} wajib diisi.")
-        reconcile(d,d["Year"] if d["Year"]!=2026 else "2026 YTD",notes)
-        a.append(derived(d))
-        q=p[y].copy(); q.update(Year=y,Status="RKAP",**{"Net Profit":q["Profit Before Tax"]+q["Income Tax"],"Operating Expenses":q["Gross Profit"]-q["EBIT"],"Non-operating Net":q["Profit Before Tax"]-q["EBIT"]})
-        reconcile(q,q["Year"] if q["Year"]!=2026 else "2026 YTD",notes,budget=True)
-        b.append(derived(q))
-    if ytd:
-        d=f["2026 YTD"].copy()
-        if not math.isfinite(d["Revenue"]) or not math.isfinite(d["Net Profit"]):
-            raise ValueError("FINANCIAL: Revenue dan Net Profit aktual YTD 2026 wajib diisi.")
-        d.update(Year=2026,Status="Actual YTD Jan-Okt",EBITDA=d["EBIT"]+d["Depreciation"])
-        reconcile(d,d["Year"] if d["Year"]!=2026 else "2026 YTD",notes)
-        a.append(derived(d))
-        q=p[2026].copy()
-        q.update(Year=2026,Status="RKAP YTD Jan-Okt",**{"Net Profit":q["Profit Before Tax"]+q["Income Tax"],"Operating Expenses":q["Gross Profit"]-q["EBIT"],"Non-operating Net":q["Profit Before Tax"]-q["EBIT"]})
-        reconcile(q,q["Year"] if q["Year"]!=2026 else "2026 YTD",notes,budget=True)
-        b.append(derived(q))
-        notes.append("Actual 2026 = Januari–Oktober (IS per 31 Oktober); FY historis tidak setara periode. RKAP YTD harus diinput sesuai anggaran Januari–Oktober, bukan pro-rata FY atau forecast.")
-        notes.append("Sumber awal IS 2026 YTD menggabungkan HPP, diskon penjualan dan overhead dalam COGS. Depresiasi terpisah, OCI, BU, neraca dan arus kas tidak tersedia pada sumber awal; lengkapi dari laporan aktual yang sesuai jika tersedia, bukan forecast.")
-    forecast=f[2026].copy()
-    forecast={k:forecast[k] for k in IS_ROWS}
-    forecast.update(Year=2026,Status="Forecast",EBITDA=float("nan"))
-    forecast=derived(forecast) if math.isfinite(forecast["Revenue"]) else None
-    notes.append("Template terpadu: sumber awal 2022 Income Statement Analysis berbeda klasifikasi Gross Profit dari FS 2023-2025; historis menggunakan Income Statement Analysis. Forecast 2026 bukan actual.")
-    return pd.DataFrame(a).set_index("Year"),pd.DataFrame(b).set_index("Year"),forecast,notes
+        names=["Income Statement Analysis","FS 2023-2025","Audited vs RKAP"]
+        if not any(n in w.sheetnames for n in names):
+            raise ValueError("Format Excel tidak dikenali. Gunakan template SEP Complete atau Director Performance v3.")
+        notes=[]
+        def section(name,anchor,label):
+            if name not in w.sheetnames:
+                notes.append(f"{name}: sheet belum tersedia.");return None
+            sheet=w[name]
+            if str(sheet[anchor].value or "").strip()!=label:
+                notes.append(f"{name}: struktur baris tidak terverifikasi; sheet tidak digunakan untuk mencegah angka salah.");return None
+            return sheet
+        s=section(names[0],"A4","PENDAPATAN USAHA")
+        fs=section(names[1],"B51","JUMLAH ASET")
+        rp=section(names[2],"B6","PENDAPATAN")
+        s_scale=number(s["A1"].value)/1e6 if s is not None else NAN
+        p_scale=number(rp["A1"].value)/1e6 if rp is not None else NAN
+        fs_scale=s_scale if math.isfinite(s_scale) and s_scale>0 else p_scale
+        if math.isfinite(s_scale) and math.isfinite(p_scale) and s_scale!=p_scale:
+            notes.append("Satuan Income Statement dan RKAP berbeda; masing-masing dikonversi ke Rp juta, neraca memakai basis Income Statement.")
+        fin={};budget={};years=list(range(2020,2026))
+        for y in years:
+            ic=legacy_column(s,2,f"{'INHOUSE' if y==2025 else 'AUDITED'} DES {str(y)[-2:]}")
+            fc=legacy_column(fs,4,y,"Realisasi")
+            bc=legacy_column(rp,4,y,"RKAP")
+            d=read_legacy(s,ic,IS_ROWS,s_scale,notes,names[0],y)
+            d.update(read_legacy(fs,fc,BS_ROWS,fs_scale,notes,names[1],y))
+            if fs is not None and fc and math.isfinite(fs_scale):
+                old_gp=number(fs[f"{fc}9"].value)*fs_scale
+                if abs(old_gp-d["Gross Profit"])>1: notes.append(f"{y}: Gross Profit FS berbeda dari Income Statement Analysis; memakai Income Statement Analysis.")
+            fin[y]=d
+            q=read_legacy(rp,bc,{**BUDGET_ROWS,"Income Tax":18},p_scale,notes,names[2],y)
+            q["Income Tax"]=-abs(q["Income Tax"])
+            budget[y]=q
+        pc=legacy_column(s,2,"DES 26 (F)")
+        forecast=read_legacy(s,pc,IS_ROWS,s_scale,notes,names[0],"Forecast 2026") if pc else None
+        if forecast is not None and not any(math.isfinite(v) for v in forecast.values()):forecast=None
+        notes.append("Format Director Performance lama dikenali. Forecast 2026 bukan actual; sheet tambahan dapat diisi manual.")
+        return finalize(fin,budget,forecast,notes,years)
+    finally:w.close()
 
 def bu_performance_matrix(a,b,current,previous):
     """Classify revenue execution without pretending FY vs YTD is like-for-like."""
