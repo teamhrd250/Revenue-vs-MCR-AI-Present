@@ -32,6 +32,8 @@ def derived(d):
 def load_director(raw):
     w=load_workbook(BytesIO(raw),data_only=True,read_only=True,keep_links=False)
     try:
+        if "FINANCIAL" in w.sheetnames or "PANDUAN" in w.sheetnames:
+            return load_unified(w)
         names=['Income Statement Analysis','FS 2023-2025','Audited vs RKAP']
         if not all(n in w.sheetnames for n in names):
             raise ValueError('Format tidak sesuai Director Performance v3; tiga sheet sumber wajib tersedia.')
@@ -67,3 +69,50 @@ def load_director(raw):
         else: forecast=derived(forecast)
         return pd.DataFrame(a).set_index('Year'),pd.DataFrame(p).set_index('Year'),forecast,notes
     finally: w.close()
+
+# Simplified single-upload template. Financial amounts are all in Rp juta.
+UNIFIED_FIN_KEYS=list(IS_ROWS)+list(BS_ROWS)
+UNIFIED_RKAP_KEYS=list(BUDGET_ROWS)+["Income Tax"]
+def table_metrics(s, keys, years):
+    if s["B6"].value!="Metric": raise ValueError(f"{s.title}: header B6 harus Metric.")
+    if [s.cell(6,3+i).value for i in range(len(years))]!=years:
+        raise ValueError(f"{s.title}: kolom tahun tidak sesuai template.")
+    records={}
+    for row in s.iter_rows(min_row=7,max_col=2+len(years),values_only=True):
+        key=row[1]
+        if key is None or key not in keys: continue
+        if key in records: raise ValueError(f"{s.title}: metric ganda {key}")
+        values=row[2:]
+        for y,v in zip(years,values):
+            if v is not None and not math.isfinite(number(v)):
+                raise ValueError(f"{s.title}: {key} {y} harus angka atau kosong; simpan ulang jika formula belum dihitung.")
+        records[key]=[number(v) for v in values]
+    if set(records)!=set(keys): raise ValueError(f"{s.title}: metric hilang: "+", ".join(set(keys)-set(records)))
+    return {y:{k:records[k][i] for k in keys} for i,y in enumerate(years)}
+def load_unified(w):
+    required=["PANDUAN","FINANCIAL","RKAP","SDM","BU_COST","PROJECT","CASH_FLOW","EWS","RKAP_2027","ACTION_PLAN"]
+    if not all(n in w.sheetnames for n in required): raise ValueError("Template SEP V6.1 kurang sheet: "+", ".join(n for n in required if n not in w.sheetnames))
+    if w["PANDUAN"]["B5"].value!="SEP_V6.1_INPUT_V1": raise ValueError("Versi template tidak dikenali.")
+    ys=list(range(2020,2027)); fs=w["FINANCIAL"]; ps=w["RKAP"]
+    expected=["Audited"]*5+["In-house","Forecast"]
+    if [fs.cell(5,3+i).value for i in range(7)]!=expected:
+        raise ValueError("Status periode FINANCIAL berubah; gunakan Audited 2020–24, In-house 2025 dan Forecast 2026.")
+    f=table_metrics(fs,UNIFIED_FIN_KEYS,ys)
+    p=table_metrics(ps,UNIFIED_RKAP_KEYS,ys[:-1])
+    a=[]; b=[]; notes=[]
+    for y in ys[:-1]:
+        d=f[y].copy()
+        d.update(Year=y,Status=expected[y-2020],EBITDA=d["EBIT"]+d["Depreciation"] if y>=2023 else float("nan"))
+        if not math.isfinite(d["Revenue"]) or not math.isfinite(d["Net Profit"]):
+            raise ValueError(f"FINANCIAL: Revenue dan Net Profit {y} wajib diisi.")
+        for label,check in [("Revenue vs segments",d["Revenue"]-sum(d[k] for k in SEGMENTS)),("Gross Profit",d["Revenue"]-d["COGS"]-d["Gross Profit"]),("Neraca",d["Total Assets"]-d["Total Liabilities"]-d["Equity"]),("Net Profit",d["Profit Before Tax"]+d["Income Tax"]-d["Net Profit"])]:
+            if not math.isfinite(check) or abs(check)>1: notes.append(f"{y}: {label} tidak rekonsiliasi / data tidak lengkap (Rp juta: {check:.2f}).")
+        a.append(derived(d))
+        q=p[y].copy(); q.update(Year=y,Status="RKAP",**{"Net Profit":q["Profit Before Tax"]+q["Income Tax"],"Operating Expenses":q["Gross Profit"]-q["EBIT"],"Non-operating Net":q["Profit Before Tax"]-q["EBIT"]})
+        b.append(derived(q))
+    forecast=f[2026].copy()
+    forecast={k:forecast[k] for k in IS_ROWS}
+    forecast.update(Year=2026,Status="Forecast",EBITDA=float("nan"))
+    forecast=derived(forecast) if math.isfinite(forecast["Revenue"]) else None
+    notes.append("Template terpadu: sumber awal 2022 Income Statement Analysis berbeda klasifikasi Gross Profit dari FS 2023-2025; historis menggunakan Income Statement Analysis. Forecast 2026 bukan actual.")
+    return pd.DataFrame(a).set_index("Year"),pd.DataFrame(b).set_index("Year"),forecast,notes
