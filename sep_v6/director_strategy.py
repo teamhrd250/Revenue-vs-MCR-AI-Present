@@ -6,7 +6,7 @@ from openpyxl import load_workbook
 import pandas as pd
 import streamlit as st
 import plotly.express as px
-from director_core import SEGMENTS
+from director_core import SEGMENTS, bu_performance_matrix
 import director_visuals as viz
 
 MENU=["SDM & productivity","BU & project profitability","Cash flow","Early warning system","RKAP 2027","Strategic recommendation","Management action plan"]
@@ -373,6 +373,7 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
                 st.write(r.Tindakan); st.caption(f"Fungsi yang disarankan: {r.PIC} | KPI: {r['KPI / target']}")
             missing=risks[~risks.Status.isin(["Critical","Warning","Normal"])]
             if not missing.empty: st.info("Perlu melengkapi/validasi: "+", ".join(missing.Indikator))
+            viz.bu_strategy_cards(bu_performance_matrix(a,b,current,previous),current,previous)
         else:
             st.subheader("Management action plan")
             st.caption("Action plan adalah catatan lintas periode; usulan bawaan berasal dari FY 2025. Tambahkan usulan 2026 YTD dengan tombol di bawah jika tersedia, lalu konfirmasi PIC, deadline, KPI dan status.")
