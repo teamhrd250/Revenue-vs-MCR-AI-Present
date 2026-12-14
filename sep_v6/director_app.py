@@ -7,17 +7,26 @@ import streamlit as st
 import streamlit.components.v1 as components
 from director_core import load_director, delta, div, SEGMENTS
 import director_strategy as strategy
+import director_visuals as viz
 
 st.set_page_config(page_title="STARCOM | Director Performance",layout="wide",initial_sidebar_state="expanded")
 st.markdown("""<style>
 .block-container {max-width: 1450px; padding-top: 2.0rem;}
-[data-testid="stMetric"] {border:1px solid #cbd5e1;border-radius:12px;padding:15px 18px;}
+[data-testid="stMetric"] {border:1px solid #E0E5EF;border-top:3px solid #30318B;border-radius:12px;padding:15px 18px;background:#FFFFFF;box-shadow:0 2px 8px #23314B0D;}
 [data-testid="stMetricValue"] {font-size:1.8rem;}
-h1 {letter-spacing:-.035em;}
+h1 {letter-spacing:-.035em;color:#30318B;}
+    h2,h3 {color:#30318B;}
+    [data-testid="stSidebar"] {background:#F5F6FA;}
+    [data-testid="stMain"] {background:#F8F9FC;}
+    [data-testid="stMetricValue"],[data-testid="stMetricLabel"] {color:#24314B;}
 </style>""",unsafe_allow_html=True)
-st.caption("STARCOM SOLUSINDO  /  STRATEGIC EXECUTIVE PRESENTATION")
-st.title("Director Performance")
-st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.2.3")
+brand,heading=st.columns([1,4])
+with brand:
+    st.image(viz.LOGO,width=205)
+with heading:
+    st.title("Director Performance")
+    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.0")
+st.caption("Confidential · Internal Management Only")
 with st.sidebar:
     st.header("Data & periode")
     file=st.file_uploader("Upload Excel SEP V6.2 / Director Performance",type=["xlsx"])
@@ -141,9 +150,10 @@ def chart(data,keys,title,unit="money",kind="line"):
     if unit=="money": vals/=1000
     vals.index=vals.index.map(period_label); vals.index.name="Year"
     long=vals.reset_index().melt(id_vars="Year",var_name="Metric",value_name="Value").dropna()
-    fig=(px.bar(long,x="Year",y="Value",color="Metric",barmode="group",text_auto=".2f") if kind=="bar" else px.line(long,x="Year",y="Value",color="Metric",markers=True))
+    if long.empty: st.info("Data belum tersedia untuk grafik ini.");return
+    fig=(px.bar(long,x="Year",y="Value",color="Metric",barmode="group",text_auto=".2f",color_discrete_sequence=viz.PALETTE) if kind=="bar" else px.line(long,x="Year",y="Value",color="Metric",markers=True,color_discrete_sequence=viz.PALETTE))
     fig.update_layout(title=title,yaxis_title={"money":"Rp miliar","pct":"%","ratio":"x"}[unit],xaxis_title=None,legend_title=None,height=390,margin=dict(l=20,r=20,t=65,b=20),legend=dict(orientation="h",y=-.18))
-    st.plotly_chart(fig,use_container_width=True)
+    viz.show(fig)
 def table(keys,unit="money"):
     t=a.loc[years,keys].T
     for col in t.columns: t[col]=t[col].map(lambda z:fmt(z,unit))
@@ -170,6 +180,10 @@ if menu=="Executive overview":
     c,d=st.columns(2)
     with c: chart(a.loc[years],["Revenue","Gross Profit","Net Profit"],"Pendapatan & laba per periode",kind="bar")
     with d: chart(a.loc[years],["Gross Profit Margin","EBITDA Margin","Net Profit Margin"],"Kualitas profitabilitas","pct")
+    chart(a.loc[years],["Revenue"],"Tren revenue FY dan YTD")
+    if current==2026 and forecast:
+        viz.progress("Revenue aktual Jan–Okt / forecast FY 2026",x.Revenue,forecast["Revenue"])
+        st.caption("Pencapaian nominal forecast FY; bukan RKAP YTD.")
     insight()
     table(["Revenue","COGS","Gross Profit","EBITDA","EBIT","Net Profit"])
 elif menu=="Income statement":
@@ -180,9 +194,8 @@ elif menu=="Actual vs RKAP":
     if current==2026: st.caption("RKAP Januari–Oktober 2026 wajib sesuai anggaran resmi. Jika kosong, deviasi tidak dihitung.")
     keys=["Revenue","COGS","Gross Profit","Operating Expenses","EBITDA","EBIT","Net Profit"]
     t=pd.DataFrame({"Actual":x[keys].astype(float),"RKAP":plan[keys].astype(float)})
-    fig=px.bar(t.reset_index().melt(id_vars="index",var_name="Series",value_name="Rp juta").assign(**{"Rp miliar":lambda d:d["Rp juta"]/1000}),x="index",y="Rp miliar",color="Series",barmode="group")
-    fig.update_layout(xaxis_title=None,legend_title=None,height=460)
-    st.plotly_chart(fig,use_container_width=True)
+    viz.bullet(t)
+    viz.progress("Revenue aktual / RKAP periode yang sama",x.Revenue,plan.Revenue)
     t["Deviasi"]=t.Actual-t.RKAP
     t["Deviasi %"]=100*t.Deviasi/t.RKAP.abs().replace(0,float("nan"))
     t["Interpretasi"]=["—" if pd.isna(v) else ("Sesuai" if abs(v)<.01 else ("Favorable" if (v<0 if k in ["COGS","Operating Expenses"] else v>0) else "Unfavorable")) for k,v in t.Deviasi.items()]
@@ -193,8 +206,8 @@ elif menu=="Actual vs RKAP":
 elif menu=="Business portfolio":
     v=a.loc[years,SEGMENTS]/1000
     v.index=v.index.map(period_label); v.index.name="Year"
-    fig=px.bar(v,barmode="stack",labels={"value":"Rp miliar","Year":"Tahun","variable":"Business unit"})
-    st.plotly_chart(fig,use_container_width=True)
+    fig=px.bar(v,barmode="stack",labels={"value":"Rp miliar","Year":"Tahun","variable":"Business unit"},color_discrete_sequence=viz.PALETTE)
+    viz.show(fig)
     t=pd.DataFrame({"Revenue":x[SEGMENTS],"RKAP":plan[SEGMENTS]})
     t["Kontribusi %"]=100*t.Revenue.astype(float)/x.Revenue
     t["Pencapaian %"]=100*t.Revenue.astype(float)/t.RKAP.astype(float).replace(0,float("nan"))
@@ -218,9 +231,12 @@ elif menu=="Profit bridge":
         labels=[period_label(previous)+" Net Profit","Δ Revenue","Δ COGS","Δ OPEX","Δ Non-operating","Δ Tax","Residual",period_label(current)+" Net Profit"]
         vals=[old["Net Profit"],x.Revenue-old.Revenue,-(x.COGS-old.COGS),-(x["Operating Expenses"]-old["Operating Expenses"]),x["Non-operating Net"]-old["Non-operating Net"],x["Income Tax"]-old["Income Tax"]]
         vals.append(x["Net Profit"]-sum(vals)); vals.append(x["Net Profit"])
-        fig=go.Figure(go.Waterfall(x=labels,y=[n/1000 for n in vals],measure=["absolute"]+["relative"]*6+["total"],text=[f"{n/1000:+.2f}" for n in vals],textposition="outside",increasing={"marker":{"color":"#159570"}},decreasing={"marker":{"color":"#dc5656"}},totals={"marker":{"color":"#285c99"}}))
-        fig.update_layout(yaxis_title="Rp miliar",height=500)
-        st.plotly_chart(fig,use_container_width=True)
+        if not all(math.isfinite(n) for n in vals):
+            st.info("Profit bridge memerlukan seluruh komponen laba pada dua periode.")
+        else:
+            fig=go.Figure(go.Waterfall(x=labels,y=[n/1000 for n in vals],measure=["absolute"]+["relative"]*6+["total"],text=[f"{n/1000:+.2f}" for n in vals],textposition="outside",increasing={"marker":{"color":"#159570"}},decreasing={"marker":{"color":"#dc5656"}},totals={"marker":{"color":viz.NAVY}}))
+            fig.update_layout(yaxis_title="Rp miliar",height=500)
+            viz.show(fig,"Profit bridge · rekonsiliasi perubahan laba")
         st.caption("Untuk 2026 bridge membandingkan kumulatif 10 bulan dengan FY, bukan atribusi pertumbuhan YoY. Rekonsiliasi perubahan laba bersih; residual menampilkan selisih sumber, bukan dampak teridentifikasi.")
 elif menu=="Outlook & scenario":
     st.subheader("Forecast sumber — bukan realisasi")
