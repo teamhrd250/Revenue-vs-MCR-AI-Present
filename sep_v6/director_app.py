@@ -16,13 +16,13 @@ h1 {letter-spacing:-.035em;}
 </style>""",unsafe_allow_html=True)
 st.caption("STARCOM SOLUSINDO  /  STRATEGIC EXECUTIVE PRESENTATION")
 st.title("Director Performance")
-st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.1")
+st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.2")
 with st.sidebar:
     st.header("Data & periode")
-    file=st.file_uploader("Upload Excel SEP V6.1 / Director Performance",type=["xlsx"])
+    file=st.file_uploader("Upload Excel SEP V6.2 / Director Performance",type=["xlsx"])
     st.caption("Data dibaca untuk sesi ini; tidak ditulis ke repository atau database.")
 if not file:
-    st.info("Upload SEP_V6_1_Complete_Input_Template.xlsx (satu file untuk semua menu), atau Director Performance versi lama.")
+    st.info("Upload SEP_V6_2_Complete_Input_Template.xlsx (satu file untuk semua menu), atau Director Performance versi lama.")
     st.markdown("### Agenda management review")
     st.write("Executive overview · Income statement · Actual vs RKAP · Business portfolio · Financial health · Profit bridge · Outlook & scenario · SDM & productivity · BU & project profitability · Cash flow · Early warning system · RKAP 2027 · Strategic recommendation · Management action plan · Data audit")
     st.stop()
@@ -36,6 +36,7 @@ try:
 except Exception as e:
     st.error(f"Input tambahan tidak dapat dibaca: {e}")
     st.stop()
+def period_label(y): return "2026 YTD Jan–Okt" if y==2026 else str(y)
 presentation=st.toggle("Mode presentasi",key="director_presentation")
 if presentation:
     st.markdown("""<style>
@@ -49,14 +50,15 @@ with (st.container() if presentation else st.sidebar):
     cols=st.columns([1,1,1,2]) if presentation else [st.container() for _ in range(4)]
     history=cols[0].checkbox("Sertakan historis 2020–2022",value=False,key="director_history")
     years=list(a.index if history else a.index[a.index>=2023])
-    current=cols[1].selectbox("Tahun analisis",years,index=len(years)-1,key="director_current")
+    current=cols[1].selectbox("Tahun analisis",years,index=len(years)-1,key="director_current",format_func=period_label)
     others=[y for y in years if y<current]
-    previous=cols[2].selectbox("Tahun pembanding",others,index=len(others)-1,key="director_previous") if others else None
+    previous=cols[2].selectbox("Tahun pembanding",others,index=len(others)-1,key="director_previous",format_func=period_label) if others else None
     menu=cols[3].selectbox("Agenda presentasi",menu_options,key="director_menu")
     st.caption(f"Realisasi {current}: {a.loc[current,'Status']}. Satuan Rp miliar kecuali dinyatakan berbeda.")
 strategy.nav(menu)
-st.caption(f"PERIODE {current}" + (f"  |  PEMBANDING {previous}" if previous else "") + f"  |  {a.loc[current,'Status'].upper()}")
+st.caption(f"PERIODE {period_label(current)}" + (f"  |  PEMBANDING {period_label(previous)}" if previous else "") + f"  |  {a.loc[current,'Status'].upper()}")
 if history: st.warning("2020–2022: klasifikasi berbeda dari 2023–2025. EBITDA lama tidak ditampilkan untuk menghindari perbandingan yang menyesatkan.")
+if 2026 in a.index: st.info("2026 = aktual Januari–Oktober (10 bulan), historis = FY 12 bulan. Nilai nominal bukan pertumbuhan YoY. Forecast FY 2026 tetap terpisah; data yang belum tersedia ditampilkan —.")
 x=a.loc[current]; old=a.loc[previous] if previous else None; plan=b.loc[current]
 def fmt(n,unit="money"):
     if not math.isfinite(n): return "—"
@@ -65,14 +67,14 @@ def fmt(n,unit="money"):
     return f"{n:.2f}x".replace(".",",")
 def metric(k,unit="money",diff=True,inverse=False):
     z=None
-    if old is not None and diff:
+    if old is not None and diff and not (current==2026 and unit=="money"):
         d=x[k]-old[k] if unit!="money" else 100*delta(x[k],old[k])
         if math.isfinite(d): z=f"{d:+.2f} "+({"money":"%","pct":"pp","ratio":"x"}[unit])
     st.metric(k,fmt(x[k],unit),z,delta_color="inverse" if inverse else "normal",help="Perubahan terhadap tahun pembanding.")
 def chart(data,keys,title,unit="money",kind="line"):
     vals=data[keys].copy()
     if unit=="money": vals/=1000
-    vals.index=vals.index.astype(str)
+    vals.index=vals.index.map(period_label); vals.index.name="Year"
     long=vals.reset_index().melt(id_vars="Year",var_name="Metric",value_name="Value").dropna()
     fig=(px.bar(long,x="Year",y="Value",color="Metric",barmode="group",text_auto=".2f") if kind=="bar" else px.line(long,x="Year",y="Value",color="Metric",markers=True))
     fig.update_layout(title=title,yaxis_title={"money":"Rp miliar","pct":"%","ratio":"x"}[unit],xaxis_title=None,legend_title=None,height=390,margin=dict(l=20,r=20,t=65,b=20),legend=dict(orientation="h",y=-.18))
@@ -80,13 +82,19 @@ def chart(data,keys,title,unit="money",kind="line"):
 def table(keys,unit="money"):
     t=a.loc[years,keys].T
     for col in t.columns: t[col]=t[col].map(lambda z:fmt(z,unit))
-    if old is not None:
+    if old is not None and not (current==2026 and unit=="money"):
         t["Perubahan % / pp"]= [f"{100*delta(x[k],old[k]):+.2f}%" if unit=="money" and math.isfinite(delta(x[k],old[k])) else (f"{x[k]-old[k]:+.2f} {'pp' if unit=='pct' else 'x'}" if unit!="money" and math.isfinite(x[k]-old[k]) else "—") for k in keys]
+    t=t.rename(columns={y:period_label(y) for y in years})
     st.dataframe(t,use_container_width=True)
 def insight():
     if old is not None:
         rev=100*delta(x.Revenue,old.Revenue); gp=100*delta(x["Gross Profit"],old["Gross Profit"]); gm=x["Gross Profit Margin"]-old["Gross Profit Margin"]
         st.markdown("#### Management takeaway")
+        if current==2026:
+            st.write(f"Revenue kumulatif Jan–Okt mencapai **{100*div(x.Revenue,old.Revenue):.2f}%** dari FY {previous}; selisih gross margin **{gm:+.2f} pp**. Bukan YoY periode setara.")
+            if forecast and math.isfinite(forecast["Revenue"]):
+                st.write(f"Pencapaian nominal terhadap forecast FY 2026: **{100*div(x.Revenue,forecast['Revenue']):.2f}%** (bukan RKAP YTD).")
+            return
         st.write(f"Revenue berubah **{rev:+.2f}%**, gross profit **{gp:+.2f}%**, dan gross margin **{gm:+.2f} pp** dibanding {previous}.")
         if rev>0 and gm<0: st.warning("Pertumbuhan belum disertai perbaikan margin. Telaah perubahan harga, HPP dan mix proyek sebelum menetapkan target ekspansi.")
         elif gm>0: st.success("Margin membaik terhadap pembanding. Verifikasi keberlanjutan dari mix proyek dan biaya.")
@@ -95,7 +103,7 @@ if menu=="Executive overview":
     for c,k,u in zip(st.columns(4),["Revenue","Gross Profit Margin","EBITDA","Net Profit"],["money","pct","money","money"]):
         with c: metric(k,u)
     c,d=st.columns(2)
-    with c: chart(a.loc[years],["Revenue","Gross Profit","Net Profit"],"Tren pertumbuhan & laba",kind="bar")
+    with c: chart(a.loc[years],["Revenue","Gross Profit","Net Profit"],"Pendapatan & laba per periode",kind="bar")
     with d: chart(a.loc[years],["Gross Profit Margin","EBITDA Margin","Net Profit Margin"],"Kualitas profitabilitas","pct")
     insight()
     table(["Revenue","COGS","Gross Profit","EBITDA","EBIT","Net Profit"])
@@ -104,6 +112,7 @@ elif menu=="Income statement":
     table(["Revenue","COGS","Gross Profit","Operating Expenses","Administration","Marketing","R&D","Depreciation","EBITDA","EBIT","Non-operating Net","Profit Before Tax","Income Tax","Net Profit","OCI","Comprehensive Income"])
     chart(a.loc[years],["Gross Profit Margin","COGS Ratio","Net Profit Margin"],"Common-size income statement","pct")
 elif menu=="Actual vs RKAP":
+    if current==2026: st.caption("RKAP Januari–Oktober 2026 wajib sesuai anggaran resmi. Jika kosong, deviasi tidak dihitung.")
     keys=["Revenue","COGS","Gross Profit","Operating Expenses","EBITDA","EBIT","Net Profit"]
     t=pd.DataFrame({"Actual":x[keys].astype(float),"RKAP":plan[keys].astype(float)})
     fig=px.bar(t.reset_index().melt(id_vars="index",var_name="Series",value_name="Rp juta").assign(**{"Rp miliar":lambda d:d["Rp juta"]/1000}),x="index",y="Rp miliar",color="Series",barmode="group")
@@ -118,16 +127,16 @@ elif menu=="Actual vs RKAP":
     st.caption("Deviasi = actual − RKAP; biaya lebih rendah dinilai favorable secara nominal, belum mempertimbangkan volume penjualan.")
 elif menu=="Business portfolio":
     v=a.loc[years,SEGMENTS]/1000
-    v.index=v.index.astype(str)
+    v.index=v.index.map(period_label); v.index.name="Year"
     fig=px.bar(v,barmode="stack",labels={"value":"Rp miliar","Year":"Tahun","variable":"Business unit"})
     st.plotly_chart(fig,use_container_width=True)
     t=pd.DataFrame({"Revenue":x[SEGMENTS],"RKAP":plan[SEGMENTS]})
     t["Kontribusi %"]=100*t.Revenue.astype(float)/x.Revenue
     t["Pencapaian %"]=100*t.Revenue.astype(float)/t.RKAP.astype(float).replace(0,float("nan"))
-    if old is not None: t["Pertumbuhan %"]=[100*delta(x[k],old[k]) for k in SEGMENTS]
+    if old is not None and current!=2026: t["Pertumbuhan %"]=[100*delta(x[k],old[k]) for k in SEGMENTS]
     for k in ["Revenue","RKAP"]: t[k]=t[k].map(fmt)
     st.dataframe(t,use_container_width=True)
-    st.caption("Kontribusi revenue bukan profitabilitas unit; biaya per unit belum tersedia.")
+    st.caption("Kontribusi revenue bukan profitabilitas unit. Isi revenue BU Jan–Okt 2026 pada FINANCIAL dan biaya BU pada BU_COST.")
 elif menu=="Financial health":
     for c,k,u in zip(st.columns(4),["Current Ratio","Quick Ratio","Working Capital","Bank Debt / Equity"],["ratio","ratio","money","pct"]):
         with c: metric(k,u,inverse=k=="Bank Debt / Equity")
@@ -137,26 +146,31 @@ elif menu=="Financial health":
     chart(a.loc[years],["Bank Debt","Working Capital","Other Current Assets"],"Modal kerja & utang bank")
     table(["Cash","Trade Receivables","Other Receivables","Inventory","Other Current Assets","Current Assets","Non-current Assets","Total Assets","Trade Payables","Bank Debt","Current Liabilities","Non-current Liabilities","Total Liabilities","Equity","Working Capital"])
     table(["Bank Debt / Equity","Liabilities / Equity","ROA (ending balance)","ROE (ending balance)"],"pct")
-    st.caption("Quick ratio = (kas + piutang usaha + piutang lain) / liabilitas jangka pendek. ROA/ROE memakai saldo akhir, bukan saldo rata-rata. Tidak tersedia laporan arus kas.")
+    st.caption("Quick ratio = (kas + piutang usaha + piutang lain) / liabilitas jangka pendek. ROA/ROE memakai saldo akhir, bukan saldo rata-rata. Neraca 2026 harus menggunakan posisi 31 Oktober. ROA/ROE YTD bukan rasio tahunan.")
 elif menu=="Profit bridge":
     if old is None: st.info("Pilih periode dengan tahun pembanding.")
     else:
-        labels=[str(previous)+" Net Profit","Δ Revenue","Δ COGS","Δ OPEX","Δ Non-operating","Δ Tax","Residual",str(current)+" Net Profit"]
+        labels=[period_label(previous)+" Net Profit","Δ Revenue","Δ COGS","Δ OPEX","Δ Non-operating","Δ Tax","Residual",period_label(current)+" Net Profit"]
         vals=[old["Net Profit"],x.Revenue-old.Revenue,-(x.COGS-old.COGS),-(x["Operating Expenses"]-old["Operating Expenses"]),x["Non-operating Net"]-old["Non-operating Net"],x["Income Tax"]-old["Income Tax"]]
         vals.append(x["Net Profit"]-sum(vals)); vals.append(x["Net Profit"])
         fig=go.Figure(go.Waterfall(x=labels,y=[n/1000 for n in vals],measure=["absolute"]+["relative"]*6+["total"],text=[f"{n/1000:+.2f}" for n in vals],textposition="outside",increasing={"marker":{"color":"#159570"}},decreasing={"marker":{"color":"#dc5656"}},totals={"marker":{"color":"#285c99"}}))
         fig.update_layout(yaxis_title="Rp miliar",height=500)
         st.plotly_chart(fig,use_container_width=True)
-        st.caption("Rekonsiliasi perubahan laba bersih; residual menampilkan selisih sumber, bukan dampak teridentifikasi.")
+        st.caption("Untuk 2026 bridge membandingkan kumulatif 10 bulan dengan FY, bukan atribusi pertumbuhan YoY. Rekonsiliasi perubahan laba bersih; residual menampilkan selisih sumber, bukan dampak teridentifikasi.")
 elif menu=="Outlook & scenario":
     st.subheader("Forecast sumber — bukan realisasi")
     if forecast:
         t=pd.DataFrame({"Actual 2025":a.loc[2025,["Revenue","COGS","Gross Profit","EBIT","Net Profit"]],"Forecast 2026":{k:forecast[k] for k in ["Revenue","COGS","Gross Profit","EBIT","Net Profit"]}})
+        if 2026 in a.index:
+            t.insert(1,"Actual 2026 YTD Jan–Okt",a.loc[2026,t.index].astype(float))
         st.dataframe(t/1000,use_container_width=True)
+        if 2026 in a.index:
+            st.dataframe((100*t["Actual 2026 YTD Jan–Okt"]/t["Forecast 2026"].replace(0,float("nan"))).rename("Actual YTD / Forecast FY (%)"),use_container_width=True)
+            st.caption("Rasio kumulatif terhadap forecast setahun penuh, bukan pencapaian RKAP YTD.")
         st.caption("Rp miliar. Forecast berasal dari Income Statement Analysis kolom P (DES 26 (F)).")
     else: st.info("Forecast tidak ditemukan.")
     st.subheader("Simulasi target / asumsi management")
-    base=forecast if forecast else a.loc[current].to_dict()
+    base=forecast if forecast else a.loc[2025 if 2025 in a.index else current].to_dict()
     c,d,e=st.columns(3)
     revenue=c.number_input("Revenue – Rp miliar",min_value=0.,value=float(base["Revenue"]/1000),step=1.)
     gm=d.slider("Gross margin (%)",0.,100.,float(max(0,min(100,base["Gross Profit Margin"]))),.1)
@@ -171,7 +185,7 @@ elif menu in strategy.MENU:
 elif menu=="Data audit":
     st.write("**Sumber:** Template terpadu FINANCIAL/RKAP atau Director Performance (Income Statement Analysis, FS 2023-2025, Audited vs RKAP). Input tambahan dari sheet SDM, BU_COST, PROJECT, CASH_FLOW, EWS, RKAP_2027 dan ACTION_PLAN.")
     st.write("Nilai dibaca dari cached Excel. Rasio, perubahan dan profit bridge dihitung ulang. Nilai kosong tidak diganti nol. Rp juta dikonversi menjadi Rp miliar pada dashboard.")
-    st.write("2020–2024 audited berdasarkan label; 2025 in-house, 2026 forecast. Klasifikasi unit dan biaya historis dapat berbeda.")
+    st.write("2020–2024 audited berdasarkan label; 2025 in-house, 2026 aktual Jan–Okt dan forecast FY terpisah. Klasifikasi unit dan biaya historis dapat berbeda.")
     for n in notes: st.warning(n)
     if not notes: st.success("Rekonsiliasi utama tidak menemukan selisih material pada pengujian sederhana.")
     st.download_button("Unduh data realisasi (CSV, Rp juta)",a.to_csv().encode("utf-8-sig"),"director_actual.csv","text/csv")
