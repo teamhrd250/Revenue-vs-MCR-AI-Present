@@ -44,14 +44,58 @@ def scatter_hc(h):
     d["Basis"]=["YTD" if str(y)=="2026" else "FY" for y in d.index]
     f=px.scatter(d,x="MCR %",y="RPE Rp miliar",text="Periode",color="Basis",color_discrete_map={"FY":NAVY,"YTD":ORANGE},hover_name="Periode")
     f.update_traces(marker_size=13,textposition="top center");show(f,"MCR vs RPE per periode",385)
+BU_COLORS={"NETCO":NAVY,"OMG":"#BC650B","ITSOL":TEAL}
+def _treemap(ids,labels,parents,values,colors,amounts,details,title):
+    custom=list(zip(amounts,details))
+    f=go.Figure(go.Treemap(ids=ids,labels=labels,parents=parents,values=values,
+        branchvalues="total",sort=False,marker=dict(colors=colors,line=dict(width=2,color="#FFFFFF")),
+        customdata=custom,texttemplate="%{label}<br>%{customdata[0]}<br>%{customdata[1]}",
+        hovertemplate="<b>%{label}</b><br>%{customdata[0]}<br>%{customdata[1]}<extra></extra>",
+        textfont=dict(size=15,color="#FFFFFF"),tiling=dict(pad=3)))
+    show(f,title,440)
+def bu_treemap(revenues,consolidated=None):
+    rev=pd.to_numeric(revenues,errors="coerce")
+    valid=rev[rev.map(lambda n: math.isfinite(n) and n>0)]
+    if valid.empty:
+        st.info("Treemap BU belum tersedia: isi revenue positif per BU pada FINANCIAL.");return
+    total=float(valid.sum())
+    ids=["total"]+[f"bu:{name}" for name in valid.index]
+    labels=["Total BU terinput"]+[str(name) for name in valid.index]
+    values=[total]+valid.tolist()
+    colors=[NAVY]+[BU_COLORS.get(name,TEAL) for name in valid.index]
+    amounts=[f"Rp {n/1000:,.2f} M" for n in values]
+    details=["100% revenue tampil"]+[f"{n/total:.1%} revenue tampil" for n in valid]
+    _treemap(ids,labels,[""]+["total"]*len(valid),values,colors,amounts,details,"Treemap · kontribusi revenue business unit")
+    excluded=[str(k) for k,n in rev.items() if not math.isfinite(n) or n<=0]
+    if excluded: st.caption("BU tanpa revenue positif tidak memiliki luas kotak: "+", ".join(excluded)+". Persentase berdasarkan BU yang ditampilkan.")
+    else: st.caption("Luas kotak = porsi revenue BU yang ditampilkan; warna membedakan business unit.")
+    if consolidated is not None and math.isfinite(consolidated) and abs(total-consolidated)>1:
+        st.warning("Revenue BU yang ditampilkan belum sama dengan konsolidasi. Periksa kelengkapan/alokasi data sebelum menyimpulkan kontribusi.")
 def project_matrix(p):
-    d=p.dropna(subset=["Revenue (Rp juta)","Margin %"]).copy()
-    if d.empty: st.info("Matrix proyek memerlukan revenue, biaya langsung dan beban proyek.");return
-    d["Revenue Rp miliar"]=d["Revenue (Rp juta)"]/1000
-    f=px.scatter(d,x="Revenue Rp miliar",y="Margin %",color="BU",hover_name="Project ID",hover_data=["Nama proyek"],color_discrete_sequence=PALETTE)
-    f.update_traces(marker_size=12);f.add_hline(y=0,line_color="#9E3142",line_dash="dash")
-    show(f,"Profitability matrix · revenue vs margin proyek",410)
-    st.caption("Garis 0% memisahkan kontribusi positif dan negatif; tidak ada ambang strategis yang diasumsikan.")
+    if p.empty:
+        st.info("Treemap proyek belum tersedia: isi data proyek pada sheet PROJECT.");return
+    d=p.copy()
+    d["Revenue (Rp juta)"]=pd.to_numeric(d["Revenue (Rp juta)"],errors="coerce")
+    d["Margin %"]=pd.to_numeric(d["Margin %"],errors="coerce")
+    d=d[d["Revenue (Rp juta)"].map(lambda n:math.isfinite(n) and n>0)]
+    if d.empty:
+        st.info("Treemap proyek memerlukan revenue positif; nilai nol, negatif, dan kosong tidak memiliki luas kotak.");return
+    total=float(d["Revenue (Rp juta)"].sum())
+    ids=["total"]; labels=["Total proyek terinput"]; parents=[""]; values=[total];colors=[NAVY]
+    amounts=[f"Rp {total/1000:,.2f} M"];details=["100% revenue tampil"]
+    for i,(bu,group) in enumerate(d.groupby("BU",sort=False)):
+        buid=f"bu:{i}"; btotal=float(group["Revenue (Rp juta)"].sum())
+        ids.append(buid);labels.append(str(bu));parents.append("total");values.append(btotal);colors.append(BU_COLORS.get(bu,NAVY))
+        amounts.append(f"Rp {btotal/1000:,.2f} M");details.append(f"{btotal/total:.1%} revenue tampil")
+        for j,(_,r) in enumerate(group.iterrows()):
+            amount=float(r["Revenue (Rp juta)"]);m=float(r["Margin %"])
+            ids.append(f"project:{i}:{j}");labels.append(str(r["Project ID"]));parents.append(buid);values.append(amount)
+            colors.append("#20866E" if math.isfinite(m) and m>0 else "#C43D47" if math.isfinite(m) and m<0 else "#64748B")
+            amounts.append(f"Rp {amount/1000:,.2f} M · {amount/total:.1%}")
+            details.append(f"Margin {m:.1f}%" if math.isfinite(m) else "Margin belum tersedia")
+    _treemap(ids,labels,parents,values,colors,amounts,details,"Profitability matrix · Treemap proyek per BU")
+    st.caption("Luas kotak = revenue proyek positif; hijau = margin positif, merah = negatif, abu-abu = nol/belum tersedia. Kotak BU menggunakan warna identitas unit. Persentase berdasarkan proyek yang ditampilkan, bukan revenue konsolidasi; klik BU untuk memperbesar.")
+    if len(d)<len(p): st.info(f"{len(p)-len(d)} proyek tidak memiliki revenue positif dan tetap tercatat pada tabel.")
 def heatmap(current,prior=None,labels=None):
     frames=[current] if prior is None else [prior,current]
     labels=labels or (["Aktual"] if prior is None else ["Pembanding","Aktual"])
