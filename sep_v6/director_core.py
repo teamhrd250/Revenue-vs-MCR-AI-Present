@@ -133,3 +133,53 @@ def load_unified(w):
     forecast=derived(forecast) if math.isfinite(forecast["Revenue"]) else None
     notes.append("Template terpadu: sumber awal 2022 Income Statement Analysis berbeda klasifikasi Gross Profit dari FS 2023-2025; historis menggunakan Income Statement Analysis. Forecast 2026 bukan actual.")
     return pd.DataFrame(a).set_index("Year"),pd.DataFrame(b).set_index("Year"),forecast,notes
+
+def bu_performance_matrix(a,b,current,previous):
+    """Classify revenue execution without pretending FY vs YTD is like-for-like."""
+    comparable=(previous is not None and current in a.index and previous in a.index
+                and current!=2026 and previous!=2026 and previous<current)
+    rows=[]
+    for bu in SEGMENTS:
+        actual=number(a.loc[current,bu]) if current in a.index else float("nan")
+        target=number(b.loc[current,bu]) if current in b.index else float("nan")
+        prior=number(a.loc[previous,bu]) if comparable else float("nan")
+        prior_target=number(b.loc[previous,bu]) if comparable and previous in b.index else float("nan")
+        ach=100*div(actual,target) if target>0 else float("nan")
+        growth=100*div(actual-prior,prior) if prior>0 else float("nan")
+        target_change=100*div(target-prior_target,prior_target) if prior_target>0 and target>=0 else float("nan")
+        ach_ok=math.isfinite(ach);g_ok=math.isfinite(growth)
+        if ach_ok and g_ok:
+            if ach>=100 and growth>=0:
+                status="Growth & target tercapai"
+                advice="Pertahankan eksekusi kontrak, evaluasi kapasitas untuk ekspansi, dan validasi margin serta arus kas sebelum menambah investasi."
+            elif ach>=100 and growth<0:
+                status="Target tercapai, revenue menurun"
+                advice="Validasi dasar RKAP dan perubahan portofolio pelanggan/proyek; susun rencana pemulihan revenue, ukur pipeline serta margin."
+            elif ach<100 and growth>=0:
+                status="Revenue bertumbuh, target belum tercapai"
+                advice="Review pipeline, conversion rate, pengakuan revenue dan kendala delivery; sesuaikan rencana eksekusi untuk menutup deviasi."
+            else:
+                status="Revenue menurun, target belum tercapai"
+                advice="Lakukan review akar masalah penjualan dan delivery, susun recovery plan terukur, dan evaluasi kelayakan proyek serta kebutuhan biaya."
+            analysis=f"Pencapaian RKAP {ach:.2f}%; perubahan revenue vs FY {previous} {growth:+.2f}%."
+        else:
+            status="Data / periode belum setara"
+            if ach_ok:
+                analysis=f"Pencapaian RKAP {ach:.2f}%. Pertumbuhan belum bisa dibandingkan pada periode setara atau basis positif."
+                advice=("Evaluasi pemenuhan target periode dan lengkapi revenue pembanding yang setara; "
+                        "jangan menyimpulkan pertumbuhan dari capaian anggaran.")
+            elif g_ok:
+                analysis=f"Perubahan revenue vs FY {previous} {growth:+.2f}%; RKAP positif/aktual untuk pencapaian belum tersedia."
+                advice="Lengkapi RKAP resmi per BU untuk periode yang sama; evaluasi perubahan revenue dan konfirmasi penyebab berdasarkan data proyek."
+            else:
+                analysis="Pencapaian dan/atau pertumbuhan belum dapat dihitung secara valid."
+                advice="Konfirmasi revenue aktual, anggaran resmi per BU, dan data pembanding dengan periode setara."
+            if current==2026:
+                analysis+=" FY historis tidak setara dengan Jan–Okt 2026."
+        if math.isfinite(target_change):
+            analysis+=f" RKAP berubah {target_change:+.2f}% vs FY {previous}."
+            if target_change<0:
+                advice+=" Konfirmasi penurunan target kepada Finance/Commercial sebelum menilai keberhasilan."
+        rows.append({"BU":bu,"Revenue":actual,"RKAP":target,"Pencapaian %":ach,"Pertumbuhan %":growth,
+            "Perubahan RKAP %":target_change,"Klasifikasi":status,"Analisa":analysis,"Rekomendasi":advice})
+    return pd.DataFrame(rows).set_index("BU")
