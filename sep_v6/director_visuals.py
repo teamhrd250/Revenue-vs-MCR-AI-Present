@@ -175,7 +175,7 @@ def financial_trajectory(a):
     f.update_xaxes(title="Revenue (Rp miliar)",rangemode="tozero")
     f.update_yaxes(title="Gross Profit Margin (%)")
     show(f,"Profitability trajectory · revenue vs gross margin",370)
-    st.caption("Titik YTD 2026 tidak dihubungkan ke garis FY karena periode berbeda.")
+    if not ytd.empty: st.caption("Titik YTD 2026 tidak dihubungkan ke garis FY karena periode berbeda.")
 @safe_visual
 def cash_bridge(row):
     keys=["Kas awal","CFO","CFI","CFF","FX / lainnya","Kas akhir hitung"]
