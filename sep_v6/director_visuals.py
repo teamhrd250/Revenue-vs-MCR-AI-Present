@@ -1,5 +1,6 @@
 """Starcom presentation styling and chart helpers; no financial data stored here."""
-import math,base64
+import math,base64,logging
+from functools import wraps
 import pandas as pd
 import streamlit as st
 import plotly.express as px
@@ -12,14 +13,39 @@ PALETTE=[NAVY,ORANGE,TEAL,"#6377BA","#64748B","#A85554","#8C9BAF"]
 RISK={"Critical":("#C43D47",3),"Warning":("#F1AC45",2),"Normal":("#20866E",1),"Data belum tersedia":("#D9E1EB",0),"Threshold tidak valid":("#8C9BAF",0)}
 def period(y): return "2026 YTD Jan–Okt" if str(y)=="2026" else str(y)
 def style(fig,title=None,height=None):
-    fig.update_layout(template="plotly_white",font=dict(family="Arial, sans-serif",size=13,color="#23314B"),colorway=PALETTE,paper_bgcolor="#FFFFFF",plot_bgcolor="#FFFFFF",legend=dict(orientation="h",y=-.20),legend_title_text=None,margin=dict(l=30,r=30,t=56,b=65),hoverlabel=dict(bgcolor="#FFFFFF",font_color="#17243B"))
+    fig.update_layout(template="plotly_white",font=dict(family="Arial, sans-serif",size=13,color="#23314B"),colorway=PALETTE,paper_bgcolor="#FFFFFF",plot_bgcolor="#FFFFFF",legend=dict(orientation="h",y=-.20),legend_title_text=None,margin=dict(l=30,r=30,t=56,b=65),hoverlabel=dict(bgcolor="#FFFFFF",font=dict(color="#17243B")))
     if title: fig.update_layout(title=dict(text=title,font=dict(size=17,color=NAVY),x=0.02))
     if height: fig.update_layout(height=height)
     fig.update_xaxes(gridcolor="#E9EDF4",zerolinecolor="#AAB6C7")
     fig.update_yaxes(gridcolor="#E9EDF4",zerolinecolor="#AAB6C7")
     return fig
 def show(fig,title=None,height=None):
-    st.plotly_chart(style(fig,title,height),use_container_width=True,theme=None)
+    try:
+        st.plotly_chart(style(fig,title,height),use_container_width=True,theme=None)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Chart display fallback: %s",type(exc).__name__)
+        try:
+            fig.update_layout(template="plotly_white")
+            st.plotly_chart(fig,use_container_width=True,theme=None)
+        except Exception as fallback_exc:
+            logging.getLogger(__name__).warning("Chart skipped: %s",type(fallback_exc).__name__)
+            st.warning("Grafik ini tidak dapat ditampilkan. Data dan tabel tetap tersedia.")
+def safe_visual(fn):
+    @wraps(fn)
+    def wrapped(*args,**kwargs):
+        try:
+            return fn(*args,**kwargs)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Visual %s unavailable: %s",fn.__name__,type(exc).__name__)
+            st.warning("Visualisasi ini tidak dapat ditampilkan. Silakan lanjutkan ke tabel atau menu lainnya.")
+            if fn.__name__=="rkap_dashboard":
+                try:
+                    bullet(args[0])
+                except Exception:
+                    pass
+            return None
+    return wrapped
+@safe_visual
 def bullet(t):
     # Percentage of positive approved target; no fabricated zero/negative budget ratios.
     d=t[["Actual","RKAP"]].apply(pd.to_numeric,errors="coerce").dropna()
@@ -47,6 +73,7 @@ def variance_data(t):
         return "Favorable" if (v<0 if k in COST_KEYS else v>0) else "Unfavorable"
     d["Status"]=[status(k,v) for k,v in d.Deviasi.items()]
     return d
+@safe_visual
 def _gauge(actual,target,title):
     if not (math.isfinite(actual) and math.isfinite(target) and target>0):
         st.info("Target revenue positif belum tersedia untuk indikator ini.");return
@@ -61,6 +88,7 @@ def _gauge(actual,target,title):
     f.update_layout(margin=dict(l=36,r=36,t=54,b=5))
     st.plotly_chart(f,use_container_width=True,theme=None)
     st.caption("Penanda oranye = target 100%. Angka di atas 100% tetap ditampilkan apa adanya.")
+@safe_visual
 def rkap_dashboard(t):
     d=variance_data(t)
     colors={"Favorable":FAVOR,"Unfavorable":UNFAVOR,"Sesuai":NAVY,"Belum tersedia":"#CBD5E1"}
@@ -102,6 +130,7 @@ def rkap_dashboard(t):
         f.update_yaxes(categoryorder="array",categoryarray=list(gap.index),autorange="reversed")
         show(f,"Deviation map · arah dan besarnya selisih",max(350,52*len(gap)+120))
     st.caption("Hijau = favorable nominal, merah = unfavorable, biru = sesuai. Untuk COGS dan OPEX, biaya lebih rendah dinilai favorable nominal; belum mempertimbangkan volume atau kualitas. Rasio tidak ditampilkan jika RKAP nol.")
+@safe_visual
 def financial_trajectory(a):
     d=a[["Revenue","Gross Profit Margin"]].apply(pd.to_numeric,errors="coerce").dropna().copy()
     if d.empty:return
@@ -115,6 +144,7 @@ def financial_trajectory(a):
     f.update_yaxes(title="Gross Profit Margin (%)")
     show(f,"Profitability trajectory · revenue vs gross margin",370)
     st.caption("Titik YTD 2026 tidak dihubungkan ke garis FY karena periode berbeda.")
+@safe_visual
 def cash_bridge(row):
     keys=["Kas awal","CFO","CFI","CFF","FX / lainnya","Kas akhir hitung"]
     values=[pd.to_numeric(row.get(k),errors="coerce") for k in keys]
@@ -124,6 +154,7 @@ def cash_bridge(row):
     f.update_yaxes(title="Rp miliar")
     show(f,"Cash bridge · perubahan kas selama periode",420)
     st.caption("Kas akhir hitung merupakan rekonsiliasi arus kas, bukan pengganti saldo akhir neraca.")
+@safe_visual
 def scenario_position(t):
     d=t[["Revenue","Net Profit","Net margin %"]].apply(pd.to_numeric,errors="coerce").dropna()
     if d.empty: st.info("Peta skenario memerlukan revenue, net profit dan net margin yang terhitung.");return
@@ -134,11 +165,13 @@ def scenario_position(t):
     f.update_xaxes(title="Revenue (Rp miliar)");f.update_yaxes(title="Net Profit (Rp miliar)")
     show(f,"Scenario positioning · skala bisnis vs hasil laba",400)
     st.caption("Titik menunjukkan hasil masing-masing asumsi; tidak menunjukkan peluang kejadian atau target yang sudah disetujui.")
+@safe_visual
 def progress(label,value,denominator):
     if not (math.isfinite(value) and math.isfinite(denominator) and denominator>0):
         st.caption(f"{label}: data belum tersedia / target tidak positif.");return
     ratio=value/denominator
     st.progress(float(min(1,max(0,ratio))),text=f"{label}: {ratio*100:.1f}%")
+@safe_visual
 def scatter_hc(h):
     d=h[["MCR %","RPE"]].dropna().copy()
     if d.empty: st.info("Scatter SDM memerlukan HC, biaya SDM, dan revenue sesuai periode.");return
@@ -155,6 +188,7 @@ def _treemap(ids,labels,parents,values,colors,amounts,details,title):
         hovertemplate="<b>%{label}</b><br>%{customdata[0]}<br>%{customdata[1]}<extra></extra>",
         textfont=dict(size=15,color="#FFFFFF"),tiling=dict(pad=3)))
     show(f,title,440)
+@safe_visual
 def bu_treemap(revenues,consolidated=None):
     rev=pd.to_numeric(revenues,errors="coerce")
     valid=rev[rev.map(lambda n: math.isfinite(n) and n>0)]
@@ -173,6 +207,7 @@ def bu_treemap(revenues,consolidated=None):
     else: st.caption("Luas kotak = porsi revenue BU yang ditampilkan; warna membedakan business unit.")
     if consolidated is not None and math.isfinite(consolidated) and abs(total-consolidated)>1:
         st.warning("Revenue BU yang ditampilkan belum sama dengan konsolidasi. Periksa kelengkapan/alokasi data sebelum menyimpulkan kontribusi.")
+@safe_visual
 def project_matrix(p):
     if p.empty:
         st.info("Treemap proyek belum tersedia: isi data proyek pada sheet PROJECT.");return
@@ -198,6 +233,7 @@ def project_matrix(p):
     _treemap(ids,labels,parents,values,colors,amounts,details,"Profitability matrix · Treemap proyek per BU")
     st.caption("Luas kotak = revenue proyek positif; hijau = margin positif, merah = negatif, abu-abu = nol/belum tersedia. Kotak BU menggunakan warna identitas unit. Persentase berdasarkan proyek yang ditampilkan, bukan revenue konsolidasi; klik BU untuk memperbesar.")
     if len(d)<len(p): st.info(f"{len(p)-len(d)} proyek tidak memiliki revenue positif dan tetap tercatat pada tabel.")
+@safe_visual
 def heatmap(current,prior=None,labels=None):
     frames=[current] if prior is None else [prior,current]
     labels=labels or (["Aktual"] if prior is None else ["Pembanding","Aktual"])
@@ -217,6 +253,7 @@ def heatmap(current,prior=None,labels=None):
     for i,c in enumerate(colors): scale.extend([[i/4,c],[(i+1)/4,c]])
     f=go.Figure(go.Heatmap(z=z,x=labels,y=inds,zmin=-.5,zmax=3.5,colorscale=scale,showscale=False,text=statuses,texttemplate="%{text}",textfont=dict(color="#14233A",size=11),customdata=hover,hovertemplate="%{y}<br>%{x}: %{customdata}<extra></extra>",xgap=5,ygap=4))
     f.update_yaxes(autorange="reversed");show(f,"Status indikator berdasarkan ambang EWS",max(360,40*len(inds)+100))
+@safe_visual
 def action_visual(filled,dates):
     if filled.empty: return
     t=filled.copy();t["Deadline"]=dates
