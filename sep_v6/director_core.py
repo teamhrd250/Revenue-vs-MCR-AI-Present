@@ -12,22 +12,48 @@ def number(v):
     return float(v) if isinstance(v,(float,int)) and not isinstance(v,bool) and math.isfinite(v) else float('nan')
 def div(a,b):
     return a/b if math.isfinite(a) and math.isfinite(b) and b!=0 else float('nan')
+def positive_div(a,b):
+    return div(a,b) if math.isfinite(b) and b>0 else float('nan')
 def delta(a,b):
-    return div(a-b,abs(b))
+    # Percentage change has an interpretable base only if the comparator is positive.
+    return positive_div(a-b,b)
+def contribution_valid(revenues,consolidated,tolerance=1.0):
+    return (math.isfinite(consolidated) and consolidated>0
+        and all(math.isfinite(v) and v>=0 for v in revenues)
+        and sum(revenues)>0
+        and abs(sum(revenues)-consolidated)<=min(tolerance,consolidated*0.0001))
+def reconcile(d,year,notes,budget=False):
+    checks = [
+        ("Revenue vs BU",d.get("Revenue",float("nan"))-sum(d.get(k,float("nan")) for k in SEGMENTS)),
+        ("Gross Profit",d["Revenue"]-d["COGS"]-d["Gross Profit"]),
+        ("EBIT",d["Gross Profit"]-d["Operating Expenses"]-d["EBIT"]),
+        ("Profit Before Tax",d["EBIT"]+d["Non-operating Net"]-d["Profit Before Tax"]),
+        ("Net Profit",d["Profit Before Tax"]+d["Income Tax"]-d["Net Profit"])]
+    if not budget and "Total Assets" in d:
+        checks.append(("Neraca",d["Total Assets"]-d["Total Liabilities"]-d["Equity"]))
+    for label,v in checks:
+        prefix=f"{year} {'RKAP' if budget else 'Aktual'}: {label}"
+        if not math.isfinite(v): notes.append(prefix+" — data belum lengkap.")
+        elif abs(v)>1: notes.append(prefix+f" — selisih Rp {v:,.2f} juta; verifikasi sumber.")
+    if budget:
+        for k in ["Revenue",*SEGMENTS]:
+            v=d.get(k,float("nan"))
+            if math.isfinite(v) and v<=0: notes.append(f"{year} RKAP {k} tidak positif; pencapaian % tidak dihitung.")
+
 def read(s,c,rows,scale):
     return {k:number(s[f'{c}{r}'].value)*scale for k,r in rows.items()}
 def derived(d):
     for k in ['Gross Profit','EBITDA','EBIT','Net Profit','COGS']:
-        d[k+' Margin' if k!='COGS' else 'COGS Ratio']=100*div(d.get(k,float('nan')),d['Revenue'])
+        d[k+' Margin' if k!='COGS' else 'COGS Ratio']=100*positive_div(d.get(k,float('nan')),d['Revenue'])
     if 'Current Assets' in d:
         d['Working Capital']=d['Current Assets']-d['Current Liabilities']
-        d['Current Ratio']=div(d['Current Assets'],d['Current Liabilities'])
-        d['Quick Ratio']=div(d['Cash']+d['Trade Receivables']+d['Other Receivables'],d['Current Liabilities'])
+        d['Current Ratio']=positive_div(d['Current Assets'],d['Current Liabilities'])
+        d['Quick Ratio']=positive_div(d['Cash']+d['Trade Receivables']+d['Other Receivables'],d['Current Liabilities'])
         d['Bank Debt']=d['Bank Debt ST']+d['Bank Debt LT']
-        d['Bank Debt / Equity']=100*div(d['Bank Debt'],d['Equity'])
-        d['Liabilities / Equity']=100*div(d['Total Liabilities'],d['Equity'])
-        d['ROA (ending balance)']=100*div(d['Net Profit'],d['Total Assets'])
-        d['ROE (ending balance)']=100*div(d['Net Profit'],d['Equity'])
+        d['Bank Debt / Equity']=100*positive_div(d['Bank Debt'],d['Equity'])
+        d['Liabilities / Equity']=100*positive_div(d['Total Liabilities'],d['Equity'])
+        d['ROA (ending balance)']=100*positive_div(d['Net Profit'],d['Total Assets'])
+        d['ROE (ending balance)']=100*positive_div(d['Net Profit'],d['Equity'])
     return d
 def load_director(raw):
     w=load_workbook(BytesIO(raw),data_only=True,read_only=True,keep_links=False)
@@ -52,8 +78,7 @@ def load_director(raw):
             d.update(read(f,fc,BS_ROWS,scale))
             d['EBITDA']=d['EBIT']+d['Depreciation'] if y>=2023 else float('nan')
             d['Year']=y; d['Status']='In-house' if y==2025 else 'Audited'
-            for label,check in [('Revenue vs segments',d['Revenue']-sum(d[k] for k in SEGMENTS)),('Gross profit',d['Revenue']-d['COGS']-d['Gross Profit']),('Neraca',d['Total Assets']-d['Total Liabilities']-d['Equity']),('Net profit',d['Profit Before Tax']+d['Income Tax']-d['Net Profit'])]:
-                if not math.isfinite(check) or abs(check)>1: notes.append(f'{y}: {label} tidak rekonsiliasi / tidak tersedia (Rp juta: {check:.2f}).')
+            reconcile(d,d["Year"] if d["Year"]!=2026 else "2026 YTD",notes)
             old_gp=number(f[f'{fc}9'].value)*scale
             if abs(old_gp-d['Gross Profit'])>1: notes.append(f'{y}: Gross Profit FS berbeda dari Income Statement Analysis; aplikasi memakai Income Statement Analysis.')
             if not math.isfinite(d['Revenue']) or not math.isfinite(d['Net Profit']):
@@ -62,6 +87,7 @@ def load_director(raw):
             q=read(b,bc,BUDGET_ROWS,scale)
             tax=abs(number(b[f'{bc}18'].value)*scale)
             q.update({'Income Tax':-tax,'Net Profit':q['Profit Before Tax']-tax,'Operating Expenses':q['Gross Profit']-q['EBIT'],'Non-operating Net':q['Profit Before Tax']-q['EBIT'],'Year':y,'Status':'RKAP'})
+            reconcile(q,q["Year"] if q["Year"]!=2026 else "2026 YTD",notes,budget=True)
             p.append(derived(q))
         forecast=read(s,'P',IS_ROWS,scale)
         forecast.update({'Year':2026,'Status':'Forecast','EBITDA':float('nan')})
@@ -109,24 +135,24 @@ def load_unified(w):
         d.update(Year=y,Status=expected[y-2020],EBITDA=d["EBIT"]+d["Depreciation"] if y>=2023 else float("nan"))
         if not math.isfinite(d["Revenue"]) or not math.isfinite(d["Net Profit"]):
             raise ValueError(f"FINANCIAL: Revenue dan Net Profit {y} wajib diisi.")
-        for label,check in [("Revenue vs segments",d["Revenue"]-sum(d[k] for k in SEGMENTS)),("Gross Profit",d["Revenue"]-d["COGS"]-d["Gross Profit"]),("Neraca",d["Total Assets"]-d["Total Liabilities"]-d["Equity"]),("Net Profit",d["Profit Before Tax"]+d["Income Tax"]-d["Net Profit"])]:
-            if not math.isfinite(check) or abs(check)>1: notes.append(f"{y}: {label} tidak rekonsiliasi / data tidak lengkap (Rp juta: {check:.2f}).")
+        reconcile(d,d["Year"] if d["Year"]!=2026 else "2026 YTD",notes)
         a.append(derived(d))
         q=p[y].copy(); q.update(Year=y,Status="RKAP",**{"Net Profit":q["Profit Before Tax"]+q["Income Tax"],"Operating Expenses":q["Gross Profit"]-q["EBIT"],"Non-operating Net":q["Profit Before Tax"]-q["EBIT"]})
+        reconcile(q,q["Year"] if q["Year"]!=2026 else "2026 YTD",notes,budget=True)
         b.append(derived(q))
     if ytd:
         d=f["2026 YTD"].copy()
         if not math.isfinite(d["Revenue"]) or not math.isfinite(d["Net Profit"]):
             raise ValueError("FINANCIAL: Revenue dan Net Profit aktual YTD 2026 wajib diisi.")
         d.update(Year=2026,Status="Actual YTD Jan-Okt",EBITDA=d["EBIT"]+d["Depreciation"])
-        for label,check in [("Revenue vs segments",d["Revenue"]-sum(d[k] for k in SEGMENTS)),("Gross Profit",d["Revenue"]-d["COGS"]-d["Gross Profit"]),("Neraca",d["Total Assets"]-d["Total Liabilities"]-d["Equity"]),("Net Profit",d["Profit Before Tax"]+d["Income Tax"]-d["Net Profit"])]:
-            if not math.isfinite(check) or abs(check)>1: notes.append(f"2026 YTD: {label} belum lengkap / selisih (Rp juta: {check:.2f}).")
+        reconcile(d,d["Year"] if d["Year"]!=2026 else "2026 YTD",notes)
         a.append(derived(d))
         q=p[2026].copy()
         q.update(Year=2026,Status="RKAP YTD Jan-Okt",**{"Net Profit":q["Profit Before Tax"]+q["Income Tax"],"Operating Expenses":q["Gross Profit"]-q["EBIT"],"Non-operating Net":q["Profit Before Tax"]-q["EBIT"]})
+        reconcile(q,q["Year"] if q["Year"]!=2026 else "2026 YTD",notes,budget=True)
         b.append(derived(q))
         notes.append("Actual 2026 = Januari–Oktober (IS per 31 Oktober); FY historis tidak setara periode. RKAP YTD harus diinput sesuai anggaran Januari–Oktober, bukan pro-rata FY atau forecast.")
-        notes.append("COGS 2026 YTD menggabungkan HPP, diskon penjualan dan overhead sesuai IS. Depresiasi terpisah, OCI, BU, neraca dan arus kas tidak tersedia pada IS; jangan gunakan forecast untuk mengisi actual.")
+        notes.append("Sumber awal IS 2026 YTD menggabungkan HPP, diskon penjualan dan overhead dalam COGS. Depresiasi terpisah, OCI, BU, neraca dan arus kas tidak tersedia pada sumber awal; lengkapi dari laporan aktual yang sesuai jika tersedia, bukan forecast.")
     forecast=f[2026].copy()
     forecast={k:forecast[k] for k in IS_ROWS}
     forecast.update(Year=2026,Status="Forecast",EBITDA=float("nan"))
@@ -149,37 +175,11 @@ def bu_performance_matrix(a,b,current,previous):
         target_change=100*div(target-prior_target,prior_target) if prior_target>0 and target>=0 else float("nan")
         ach_ok=math.isfinite(ach);g_ok=math.isfinite(growth)
         if ach_ok and g_ok:
-            if ach>=100 and growth>=0:
-                status="Growth & target tercapai"
-                advice="Pertahankan eksekusi kontrak, evaluasi kapasitas untuk ekspansi, dan validasi margin serta arus kas sebelum menambah investasi."
-            elif ach>=100 and growth<0:
-                status="Target tercapai, revenue menurun"
-                advice="Validasi dasar RKAP dan perubahan portofolio pelanggan/proyek; susun rencana pemulihan revenue, ukur pipeline serta margin."
-            elif ach<100 and growth>=0:
-                status="Revenue bertumbuh, target belum tercapai"
-                advice="Review pipeline, conversion rate, pengakuan revenue dan kendala delivery; sesuaikan rencana eksekusi untuk menutup deviasi."
-            else:
-                status="Revenue menurun, target belum tercapai"
-                advice="Lakukan review akar masalah penjualan dan delivery, susun recovery plan terukur, dan evaluasi kelayakan proyek serta kebutuhan biaya."
-            analysis=f"Pencapaian RKAP {ach:.2f}%; perubahan revenue vs FY {previous} {growth:+.2f}%."
-        else:
-            status="Data / periode belum setara"
-            if ach_ok:
-                analysis=f"Pencapaian RKAP {ach:.2f}%. Pertumbuhan belum bisa dibandingkan pada periode setara atau basis positif."
-                advice=("Evaluasi pemenuhan target periode dan lengkapi revenue pembanding yang setara; "
-                        "jangan menyimpulkan pertumbuhan dari capaian anggaran.")
-            elif g_ok:
-                analysis=f"Perubahan revenue vs FY {previous} {growth:+.2f}%; RKAP positif/aktual untuk pencapaian belum tersedia."
-                advice="Lengkapi RKAP resmi per BU untuk periode yang sama; evaluasi perubahan revenue dan konfirmasi penyebab berdasarkan data proyek."
-            else:
-                analysis="Pencapaian dan/atau pertumbuhan belum dapat dihitung secara valid."
-                advice="Konfirmasi revenue aktual, anggaran resmi per BU, dan data pembanding dengan periode setara."
-            if current==2026:
-                analysis+=" FY historis tidak setara dengan Jan–Okt 2026."
-        if math.isfinite(target_change):
-            analysis+=f" RKAP berubah {target_change:+.2f}% vs FY {previous}."
-            if target_change<0:
-                advice+=" Konfirmasi penurunan target kepada Finance/Commercial sebelum menilai keberhasilan."
+            if ach>=100 and growth>=0: status="Growth & target tercapai"
+            elif ach>=100: status="Target tercapai, revenue menurun"
+            elif growth>=0: status="Revenue bertumbuh, target belum tercapai"
+            else: status="Revenue menurun, target belum tercapai"
+        else: status="Data / periode belum setara"
         rows.append({"BU":bu,"Revenue":actual,"RKAP":target,"Pencapaian %":ach,"Pertumbuhan %":growth,
-            "Perubahan RKAP %":target_change,"Klasifikasi":status,"Analisa":analysis,"Rekomendasi":advice})
+            "Perubahan RKAP %":target_change,"Klasifikasi":status})
     return pd.DataFrame(rows).set_index("BU")

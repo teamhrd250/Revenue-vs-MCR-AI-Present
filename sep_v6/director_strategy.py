@@ -6,7 +6,7 @@ from openpyxl import load_workbook
 import pandas as pd
 import streamlit as st
 import plotly.express as px
-from director_core import SEGMENTS, bu_performance_matrix
+from director_core import SEGMENTS, contribution_valid
 import director_visuals as viz
 
 MENU=["SDM & productivity","BU & project profitability","Cash flow","Early warning system","RKAP 2027","Strategic recommendation","Management action plan"]
@@ -19,9 +19,10 @@ def num(v):
 def safe(n,d): return n/d if math.isfinite(n) and math.isfinite(d) and d>0 else NAN
 def pct(n,d): return 100*safe(n,d)
 def nonneg(v): return num(v) if num(v)>=0 else NAN
-def money(v): return "—" if not math.isfinite(num(v)) else ("Rp "+f"{num(v)/1000:,.2f}".replace(",","~").replace(".",",").replace("~",".")+" M")
-def percent(v): return "—" if not math.isfinite(num(v)) else f"{num(v):.2f}%"
-def ratio(v): return "—" if not math.isfinite(num(v)) else f"{num(v):.2f}x"
+def money(v): return "—" if not math.isfinite(num(v)) else ("Rp "+viz.local_num(num(v)/1000)+" miliar")
+def percent(v): return "—" if not math.isfinite(num(v)) else viz.local_num(num(v))+"%"
+def ratio(v): return "—" if not math.isfinite(num(v)) else viz.local_num(num(v))+"x"
+def per_person(v): return "—" if not math.isfinite(num(v)) else "Rp "+viz.local_num(num(v))+" juta/orang"
 def blank(): return NAN
 
 HC_NUM=["Rata-rata HC","Biaya SDM direkt (Rp juta)","Biaya SDM indirect (Rp juta)","Revenue YTD manual (Rp juta)","Gross profit YTD manual (Rp juta)","Bulan YTD"]
@@ -175,9 +176,10 @@ def hc_calc(h,a):
             rev=num(a.loc[y,"Revenue"]); gp=num(a.loc[y,"Gross Profit"]); period=10 if y==2026 else 12
             if y==2026 and num(r["Bulan YTD"])!=10: hc=cost=NAN
         else:
-            period=num(r["Bulan YTD"]); valid=period.is_integer() and 1<=period<=12
+            period=num(r["Bulan YTD"]); valid=period==10
             rev=nonneg(r[HC_NUM[3]]) if valid else NAN; gp=num(r[HC_NUM[4]]) if valid else NAN
-        output.append({"Year":y,"Bulan":period,"Basis":("YTD Jan-Okt" if y==2026 else "FY aktual") if y in a.index else "Manual YTD","Revenue":rev,"Gross Profit":gp,"Rata-rata HC":hc,"Biaya SDM":cost,"RPE":safe(rev,hc),"MCR %":pct(cost,rev),"GP per HC":safe(gp,hc),"Cost per HC":safe(cost,hc)})
+            if not valid: hc=cost=NAN
+        output.append({"Year":y,"Bulan":period,"Basis":("YTD Jan-Okt" if y==2026 else "FY aktual") if y in a.index else "Manual Jan-Okt","Revenue":rev,"Gross Profit":gp,"Rata-rata HC":hc,"Biaya SDM":cost,"RPE":safe(rev,hc),"MCR %":pct(cost,rev),"GP per HC":safe(gp,hc),"Cost per HC":safe(cost,hc)})
     return pd.DataFrame(output).set_index("Year")
 def bu_calc(f,a):
     rows=[]
@@ -190,7 +192,7 @@ def bu_calc(f,a):
 def project_calc(f):
     f=f.copy()
     f=f[f["Project ID"].str.strip().ne("") | f["Nama proyek"].str.strip().ne("")]
-    if f.empty: return f.assign(Profit=pd.Series(dtype=float),**{"Margin %":pd.Series(dtype=float)})
+    if f.empty: return f.assign(**{"Gross Profit":pd.Series(dtype=float),"Profit":pd.Series(dtype=float),"Margin %":pd.Series(dtype=float)})
     for k in PROJECT_NUM[1:]: f[k]=f[k].map(nonneg)
     f["Gross Profit"]=f[PROJECT_NUM[1]]-f[PROJECT_NUM[2]]
     f["Profit"]=f["Gross Profit"]-f[PROJECT_NUM[3]]
@@ -202,18 +204,21 @@ def cash_calc(f,a):
         y=int(r.Year)
         opening=num(a.loc[y-1,"Cash"]) if y-1 in a.index else num(r["Kas awal manual"])
         reported=num(a.loc[y,"Cash"]) if y in a.index else num(r["Kas akhir manual"])
-        if y==2026 and not math.isfinite(reported): reported=num(r["Kas akhir manual"])
-        if y not in a.index and not (num(r["Bulan YTD"]).is_integer() and 1<=num(r["Bulan YTD"])<=12): reported=NAN
+        if not math.isfinite(opening): opening=num(r["Kas awal manual"])
+        if not math.isfinite(reported): reported=num(r["Kas akhir manual"])
+        if y not in a.index and num(r["Bulan YTD"])!=10: reported=NAN
         cfo,cfi,cff,other,capex=[num(r[k]) for k in CF_NUM[:5]]
-        if y==2026 and y in a.index and num(r["Bulan YTD"])!=10: cfo=cfi=cff=other=capex=NAN; reported=num(a.loc[y,"Cash"])
+        if y==2026 and num(r["Bulan YTD"])!=10:
+            cfo=cfi=cff=other=capex=NAN; reported=num(a.loc[y,"Cash"]) if y in a.index else NAN
         movement=cfo+cfi+cff+other; calculated=opening+movement
-        rows.append({"Year":y,"Basis":("YTD Jan-Okt" if y==2026 else "FY aktual") if y in a.index else "Manual YTD","Bulan":(10 if y==2026 else 12) if y in a.index else num(r["Bulan YTD"]),"Kas awal":opening,"CFO":cfo,"CFI":cfi,"CFF":cff,"FX / lainnya":other,"Perubahan kas":movement,"Kas akhir hitung":calculated,"Kas akhir FS/manual":reported,"Selisih cek":calculated-reported,"FCF":cfo-nonneg(capex)})
+        rows.append({"Year":y,"Basis":("YTD Jan-Okt" if y==2026 else "FY aktual") if y in a.index else "Manual Jan-Okt","Bulan":(10 if y==2026 else 12) if y in a.index else num(r["Bulan YTD"]),"Kas awal":opening,"CFO":cfo,"CFI":cfi,"CFF":cff,"FX / lainnya":other,"Perubahan kas":movement,"Kas akhir hitung":calculated,"Kas akhir FS/manual":reported,"Selisih cek":calculated-reported,"FCF":cfo-nonneg(capex)})
     return pd.DataFrame(rows).set_index("Year")
 def scenarios(f,base):
     rows=[]
+    base_valid=contribution_valid([num(base.get(u)) for u in SEGMENTS],num(base.get("Revenue")))
     for _,r in f.iterrows():
         growth=[num(r["Growth "+u+" %"]) for u in SEGMENTS]
-        revenues={u:num(base.get(u))*(1+g/100) if math.isfinite(g) and g>=-100 else NAN for u,g in zip(SEGMENTS,growth)}
+        revenues={u:num(base.get(u))*(1+g/100) if base_valid and math.isfinite(g) and g>=-100 else NAN for u,g in zip(SEGMENTS,growth)}
         revenue=sum(revenues.values()); margin=num(r["Gross margin %"])
         gp=revenue*margin/100 if 0<=margin<=100 else NAN
         og=num(r["Growth OPEX %"]); opex=num(base.get("Operating Expenses"))*(1+og/100) if og>=-100 else NAN
@@ -221,7 +226,7 @@ def scenarios(f,base):
         other=num(r["Other net Rp juta"]); pbt=ebit+other; tax=num(r["Pajak asumsi %"])
         net=pbt-max(0,pbt)*tax/100 if 0<=tax<=100 else NAN
         hc=nonneg(r["Rata-rata HC"]); cost=nonneg(r["Biaya SDM Rp juta"])
-        rows.append({"Skenario":r.Skenario,**revenues,"Revenue":revenue,"COGS":revenue-gp,"Gross Profit":gp,"Gross margin %":margin,"OPEX":opex,"EBIT":ebit,"EBITDA":ebitda,"PBT":pbt,"Net Profit":net,"Net margin %":pct(net,revenue),"RPE":safe(revenue,hc),"MCR %":pct(cost,revenue)})
+        rows.append({"Skenario":r.Skenario,**revenues,"Revenue":revenue,"COGS":revenue-gp,"Gross Profit":gp,"Gross margin %":pct(gp,revenue),"OPEX":opex,"EBIT":ebit,"EBITDA":ebitda,"PBT":pbt,"Net Profit":net,"Net margin %":pct(net,revenue),"RPE":safe(revenue,hc),"MCR %":pct(cost,revenue)})
     return pd.DataFrame(rows).set_index("Skenario")
 ADVICE={
  "Gross margin":("Margin proyek","Review pricing, HPP, procurement dan project mix.","Finance / Commercial","Gross margin sesuai target"),
@@ -244,7 +249,7 @@ def warn_calc(a,b,y,prior,h,cash,rules):
     out=[]
     for _,r in rules.iterrows():
         k=r.Indikator; v=values.get(k,NAN); w=num(r.Warning); c=num(r.Critical)
-        valid=math.isfinite(w) and math.isfinite(c) and (c<w if r.Arah=="Min" else c>w)
+        valid=r.Arah in ("Min","Max") and math.isfinite(w) and math.isfinite(c) and (c<w if r.Arah=="Min" else c>w)
         if not valid: status="Threshold tidak valid"
         elif not math.isfinite(v): status="Data belum tersedia"
         elif (v<c if r.Arah=="Min" else v>c): status="Critical"
@@ -260,22 +265,18 @@ def recommendations(risks):
         title,action,owner,kpi=ADVICE[r.Indikator]
         items.append({"Prioritas":r.Status,"Isu / keputusan":title+" | "+r.Indikator,"Tindakan":action,"PIC":owner,"Deadline (YYYY-MM-DD)":"","KPI / target":kpi,"Status":"Proposed","Progress %":0.,"Catatan":"Usulan berbasis indikator; validasi management."})
     return pd.DataFrame(items,columns=ACTION_COL)
-def display(df, money_cols=(), pct_cols=()):
+def display(df, money_cols=(), pct_cols=(), person_cols=()):
     f=df.copy()
     for c in money_cols:
         if c in f: f[c]=f[c].map(money)
     for c in pct_cols:
         if c in f: f[c]=f[c].map(percent)
+    for c in person_cols:
+        if c in f: f[c]=f[c].map(per_person)
+    f=f.rename(index=lambda y:viz.period(y) if str(y)=="2026" else y)
     st.dataframe(f,use_container_width=True)
 def graph(df,fields,title,unit="Rp miliar",kind="bar"):
-    t=df[fields].apply(pd.to_numeric,errors="coerce")
-    if unit=="Rp miliar": t=t/1000
-    t.index=t.index.astype(str).map(lambda x:"2026 YTD" if x=="2026" else x); t.index.name="Periode"
-    long=t.reset_index().melt(id_vars="Periode",var_name="Indikator",value_name="Nilai").dropna()
-    if long.empty: st.info("Data belum tersedia untuk grafik ini."); return
-    fig=(px.line(long,x="Periode",y="Nilai",color="Indikator",markers=True,color_discrete_sequence=viz.PALETTE) if kind=="line" else px.bar(long,x="Periode",y="Nilai",color="Indikator",barmode="group",text_auto=".2f",color_discrete_sequence=viz.PALETTE))
-    fig.update_layout(title=title,yaxis_title=unit,xaxis_title=None,legend_title=None,height=360)
-    viz.show(fig)
+    viz.period_chart(df,fields,title,unit,kind)
 def render(menu,a,b,forecast,current,previous,templates,presentation=False):
     data=st.session_state["strategy_data"]
     nav(menu)
@@ -286,11 +287,11 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
             st.markdown("#### Input tahunan")
             edit("hc",templates["hc"])
         h=hc_calc(data["hc"],a); r=h.loc[current]
-        for c,k,v in zip(st.columns(4),["RPE","MCR","Rata-rata headcount","Biaya SDM"],[money(r.RPE),percent(r["MCR %"]),f"{r['Rata-rata HC']:.1f}" if math.isfinite(r["Rata-rata HC"]) else "—",money(r["Biaya SDM"])]): c.metric(k,v)
-        graph(h.loc[2023:],["RPE","GP per HC","Cost per HC"],"Produktivitas per karyawan",kind="line")
+        for c,k,v in zip(st.columns(4),["RPE","MCR","Rata-rata headcount","Biaya SDM"],[per_person(r.RPE),percent(r["MCR %"]),viz.local_num(r["Rata-rata HC"],1) if math.isfinite(r["Rata-rata HC"]) else "—",money(r["Biaya SDM"])]): c.metric(k,v)
+        graph(h.loc[2023:],["RPE","GP per HC","Cost per HC"],"Produktivitas per karyawan",unit="Rp juta/orang",kind="line")
         graph(h.loc[2023:],["MCR %"],"Manpower cost ratio","%",kind="line")
         viz.scatter_hc(h.loc[2023:])
-        display(h,["Revenue","Gross Profit","Biaya SDM","RPE","GP per HC","Cost per HC"],["MCR %"])
+        display(h,["Revenue","Gross Profit","Biaya SDM"],["MCR %"],["RPE","GP per HC","Cost per HC"])
         st.caption("2026 adalah YTD Jan–Okt (10 bulan); HC dan biaya harus sesuai cutoff. Revenue/GP 2026 dari FINANCIAL jika tersedia. Perbandingan RPE nominal dengan FY tidak setara periode.")
     elif menu=="BU & project profitability":
         st.subheader("Business unit profitability")
@@ -298,7 +299,7 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         if not presentation: edit("bu",templates["bu"])
         v=bu_calc(data["bu"],a); u=v[v.Year==current].set_index("BU")
         display(u,["Revenue","HPP","Gross Profit","Alokasi beban usaha","Operating contribution"],["Gross margin %","Operating margin %"])
-        graph(u,["Revenue","Gross Profit","Operating contribution"],f"BU profitability {current}")
+        graph(u,["Revenue","Gross Profit","Operating contribution"],f"BU profitability {viz.period(current)}")
         unit=st.selectbox("Tren profitabilitas BU",SEGMENTS,key="strategy_bu_trend")
         trend=v[(v.BU==unit)&(v.Year>=2023)].set_index("Year")
         graph(trend,["Revenue","Gross Profit","Operating contribution"],f"Tren {unit} (2026 YTD jika tersedia)")
@@ -323,10 +324,10 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         display(p,PROJECT_NUM[1:]+["Gross Profit","Profit"],["Margin %"])
         if not p.empty:
             viz.project_matrix(p)
-            q=p.groupby("BU")[["Revenue (Rp juta)","Gross Profit","Profit"]].sum(min_count=1)
+            q=p.groupby("BU")[["Revenue (Rp juta)","Gross Profit","Profit"]].agg(lambda v:v.sum(min_count=len(v)))
             graph(q,["Revenue (Rp juta)","Gross Profit","Profit"],"Ringkasan proyek yang diinput")
             for k in ["Revenue (Rp juta)","Gross Profit","Profit"]:
-                if p[k].isna().any(): st.warning(f"{k}: ada data proyek belum lengkap; agregat dapat parsial.")
+                if p[k].isna().any(): st.warning(f"{k}: ada data proyek belum lengkap; agregat terkait tidak dihitung sampai semua proyek yang termasuk lengkap.")
         st.caption("Proyek tidak otomatis dijumlahkan ke laba BU/konsolidasi agar tidak double-count. Masukkan angka aktual periode yang sama.")
     elif menu=="Cash flow":
         st.subheader("Cash flow & liquidity")
@@ -348,12 +349,12 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
         h=hc_calc(data["hc"],a); cash=cash_calc(data["cash"],a)
         risks=warn_calc(a,b,current,previous,h,cash,data["rules"])
         rec=recommendations(risks)
-        if current==2026 and not rec.empty:
-            rec["Isu / keputusan"]=rec["Isu / keputusan"].map(lambda z:"[2026 YTD] "+z)
-            rec["Catatan"]="Usulan EWS Jan–Okt 2026; belum disetujui."
+        if not rec.empty:
+            rec["Isu / keputusan"]=rec["Isu / keputusan"].map(lambda z:f"[{viz.period(current)}] "+z)
+            rec["Catatan"]=f"Usulan EWS {viz.period(current)}; belum disetujui."
         if menu=="Early warning system":
             counts=risks.Status.value_counts()
-            for c,k in zip(st.columns(4),["Critical","Warning","Normal","Data belum tersedia"]): c.metric(k,int(counts.get(k,0)))
+            for c,k in zip(st.columns(5),["Critical","Warning","Normal","Data belum tersedia","Threshold tidak valid"]): c.metric(k,int(counts.get(k,0)))
             earlier=None
             if previous is not None:
                 older=[y for y in a.index if y<previous]
@@ -373,10 +374,9 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
                 st.write(r.Tindakan); st.caption(f"Fungsi yang disarankan: {r.PIC} | KPI: {r['KPI / target']}")
             missing=risks[~risks.Status.isin(["Critical","Warning","Normal"])]
             if not missing.empty: st.info("Perlu melengkapi/validasi: "+", ".join(missing.Indikator))
-            viz.bu_strategy_cards(bu_performance_matrix(a,b,current,previous),current,previous)
         else:
             st.subheader("Management action plan")
-            st.caption("Action plan adalah catatan lintas periode; usulan bawaan berasal dari FY 2025. Tambahkan usulan 2026 YTD dengan tombol di bawah jika tersedia, lalu konfirmasi PIC, deadline, KPI dan status.")
+            st.caption("Action plan merupakan catatan lintas periode. Tambahkan usulan EWS untuk periode terpilih, lalu konfirmasi PIC, deadline, KPI dan status.")
             if not presentation and st.button("Tambahkan rekomendasi EWS ke action plan",disabled=rec.empty):
                 current_actions=data["action"]
                 additions=rec[~rec["Isu / keputusan"].isin(current_actions["Isu / keputusan"])]
@@ -404,8 +404,10 @@ def render(menu,a,b,forecast,current,previous,templates,presentation=False):
             st.write("Actual Jan–Okt 2026 (Rp miliar):",money(num(a.loc[2026,"Revenue"])), " | Net Profit:",money(num(a.loc[2026,"Net Profit"])))
         st.caption("Basis: "+("Forecast FY 2026 (bukan realisasi)" if forecast else "Actual 2025 (perubahan kumulatif hingga 2027)")+". Growth per BU, margin, OPEX, other net, pajak dan manpower dapat diubah. Default hanya ilustrasi, bukan target disetujui.")
         if not presentation: edit("plan",templates["plan"])
+        if not contribution_valid([num(base.get(u)) for u in SEGMENTS],num(base.get("Revenue"))):
+            st.warning("Revenue per BU pada basis skenario belum rekonsiliasi dengan konsolidasi; proyeksi revenue/laba tidak dihitung.")
         t=scenarios(data["plan"],base)
         graph(t,["Revenue","Gross Profit","Net Profit"],"Perbandingan tiga skenario 2027")
         viz.scenario_position(t)
-        display(t,["NETCO","OMG","ITSOL","Revenue","COGS","Gross Profit","OPEX","EBIT","EBITDA","PBT","Net Profit","RPE"],["Gross margin %","Net margin %","MCR %"])
+        display(t,["NETCO","OMG","ITSOL","Revenue","COGS","Gross Profit","OPEX","EBIT","EBITDA","PBT","Net Profit"],["Gross margin %","Net margin %","MCR %"],["RPE"])
         st.caption("OPEX termasuk depresiasi, EBITDA = EBIT + depresiasi (opsional; tidak melebihi OPEX). Pajak ilustratif atas laba positif. MCR/RPE membutuhkan input biaya SDM/HC, bukan asumsi otomatis. Cash flow dan neraca 2027 tidak diproyeksikan tanpa asumsi tambahan.")

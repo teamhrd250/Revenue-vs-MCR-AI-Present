@@ -1,6 +1,7 @@
 """Starcom presentation styling and chart helpers; no financial data stored here."""
 import math,base64,logging
 from functools import wraps
+from director_core import contribution_valid
 import pandas as pd
 import streamlit as st
 import plotly.express as px
@@ -11,13 +12,16 @@ ORANGE="#EF8B22"
 TEAL="#087F83"
 PALETTE=[NAVY,ORANGE,TEAL,"#6377BA","#64748B","#A85554","#8C9BAF"]
 RISK={"Critical":("#C43D47",3),"Warning":("#F1AC45",2),"Normal":("#20866E",1),"Data belum tersedia":("#D9E1EB",0),"Threshold tidak valid":("#8C9BAF",0)}
+def local_num(n, decimals=2, signed=False):
+    if not math.isfinite(n): return "—"
+    return (f"{n:+,.{decimals}f}" if signed else f"{n:,.{decimals}f}").replace(",", "~").replace(".", ",").replace("~", ".")
 def period(y): return "2026 YTD Jan–Okt" if str(y)=="2026" else str(y)
 def style(fig,title=None,height=None):
-    fig.update_layout(template="plotly_white",font=dict(family="Arial, sans-serif",size=13,color="#23314B"),colorway=PALETTE,paper_bgcolor="#FFFFFF",plot_bgcolor="#FFFFFF",legend=dict(orientation="h",y=-.20),legend_title_text=None,margin=dict(l=30,r=30,t=56,b=65),hoverlabel=dict(bgcolor="#FFFFFF",font=dict(color="#17243B")))
+    fig.update_layout(template="plotly_white",separators=",.",font=dict(family="Arial, sans-serif",size=13,color="#23314B"),colorway=PALETTE,paper_bgcolor="#FFFFFF",plot_bgcolor="#FFFFFF",legend=dict(orientation="h",y=-.22,yanchor="top",x=0),legend_title_text=None,margin=dict(l=40,r=40,t=66,b=100),hoverlabel=dict(bgcolor="#FFFFFF",font=dict(color="#17243B")))
     if title: fig.update_layout(title=dict(text=title,font=dict(size=17,color=NAVY),x=0.02))
     if height: fig.update_layout(height=height)
-    fig.update_xaxes(gridcolor="#E9EDF4",zerolinecolor="#AAB6C7")
-    fig.update_yaxes(gridcolor="#E9EDF4",zerolinecolor="#AAB6C7")
+    fig.update_xaxes(gridcolor="#E9EDF4",zerolinecolor="#AAB6C7",automargin=True)
+    fig.update_yaxes(gridcolor="#E9EDF4",zerolinecolor="#AAB6C7",automargin=True)
     return fig
 def show(fig,title=None,height=None):
     try:
@@ -46,6 +50,34 @@ def safe_visual(fn):
             return None
     return wrapped
 @safe_visual
+def period_chart(data,fields,title,unit="Rp miliar",kind="bar",stack=False):
+    d=data[fields].apply(pd.to_numeric,errors="coerce").replace([float("inf"),float("-inf")],float("nan"))
+    if unit=="Rp miliar": d=d/1000
+    if d.dropna(how="all").empty:
+        st.info("Data belum tersedia untuk grafik ini."); return
+    labels=[period(y) for y in d.index]; ytd=[str(y)=="2026" for y in d.index]
+    fig=go.Figure()
+    for i,k in enumerate(fields):
+        color=BU_COLORS.get(k,PALETTE[i%len(PALETTE)])
+        if not d[k].notna().any(): continue
+        values=d[k].tolist()
+        hover="%{x}<br>"+str(k)+": %{y:,.2f} "+unit+"<extra></extra>"
+        if kind=="line":
+            if any(not is_ytd and math.isfinite(n) for n,is_ytd in zip(values,ytd)):
+                fig.add_trace(go.Scatter(x=labels,y=[None if b or not math.isfinite(n) else n for n,b in zip(values,ytd)],mode="lines+markers",name=k,legendgroup=k,line=dict(color=color,width=2),marker=dict(size=8),connectgaps=False,hovertemplate=hover))
+                legend=False
+            else: legend=True
+            if any(b and math.isfinite(n) for n,b in zip(values,ytd)):
+                fig.add_trace(go.Scatter(x=[l for l,b in zip(labels,ytd) if b],y=[n for n,b in zip(values,ytd) if b],mode="markers",name=k,legendgroup=k,showlegend=legend,marker=dict(color=color,size=13,symbol="diamond",line=dict(color="#FFFFFF",width=1)),hovertemplate=hover))
+        else:
+            texts=[local_num(n) if math.isfinite(n) and (not stack and (len(fields)*len(labels)<=12 or i==0)) else "" for n in values]
+            fig.add_trace(go.Bar(x=labels,y=[n if math.isfinite(n) else None for n in values],name=k,marker=dict(color=color,pattern=dict(shape=["/" if b else "" for b in ytd])),text=texts,textposition="auto",hovertemplate=hover))
+    fig.update_layout(barmode="relative" if stack else "group",yaxis_title=unit,xaxis_title=None)
+    fig.update_xaxes(type="category",categoryorder="array",categoryarray=labels)
+    if kind!="line": fig.update_yaxes(rangemode="tozero")
+    show(fig,title,430)
+    if any(ytd): st.caption("2026 Jan–Okt (YTD): "+("titik berlian terpisah dari garis FY." if kind=="line" else "batang berpola garis, berbeda dari FY 12 bulan."))
+@safe_visual
 def bullet(t):
     # Percentage of positive approved target; no fabricated zero/negative budget ratios.
     d=t[["Actual","RKAP"]].apply(pd.to_numeric,errors="coerce").dropna()
@@ -53,7 +85,7 @@ def bullet(t):
     if d.empty:
         st.info("Bullet chart belum tersedia: masukkan RKAP positif dan aktual pada periode yang sama.");return
     d["Pencapaian %"]=100*d.Actual/d.RKAP
-    fig=go.Figure(go.Bar(y=d.index,x=d["Pencapaian %"],orientation="h",marker_color=NAVY,customdata=d[["Actual","RKAP"]].to_numpy()/1000,text=[f"{n:.1f}%" for n in d["Pencapaian %"]],textposition="auto",hovertemplate="%{y}<br>Aktual Rp %{customdata[0]:.2f} M<br>RKAP Rp %{customdata[1]:.2f} M<br>%{x:.1f}%<extra></extra>"))
+    fig=go.Figure(go.Bar(y=d.index,x=d["Pencapaian %"],orientation="h",marker_color=NAVY,customdata=d[["Actual","RKAP"]].to_numpy()/1000,text=[f"{local_num(n,1)}%" for n in d["Pencapaian %"]],textposition="auto",hovertemplate="%{y}<br>Aktual Rp %{customdata[0]:.2f} miliar<br>RKAP Rp %{customdata[1]:.2f} miliar<br>%{x:.1f}%<extra></extra>"))
     fig.add_vline(x=100,line_color=ORANGE,line_width=3,line_dash="dash",annotation_text="RKAP 100%",annotation_position="top right")
     fig.update_yaxes(autorange="reversed");fig.update_xaxes(title="Aktual / RKAP (%)")
     show(fig,"Pencapaian actual terhadap RKAP",max(320,70*len(d)+90))
@@ -66,7 +98,7 @@ def variance_data(t):
     d=t[["Actual","RKAP"]].apply(pd.to_numeric,errors="coerce").copy()
     d=d.replace([float("inf"),float("-inf")],float("nan"))
     d["Deviasi"]=d.Actual-d.RKAP
-    d["Deviasi %"]=100*d.Deviasi/d.RKAP.abs().replace(0,float("nan"))
+    d["Deviasi %"]=100*d.Deviasi/d.RKAP.where(d.RKAP>0)
     def status(k,v):
         if not math.isfinite(v): return "Belum tersedia"
         if abs(v)<.01:return "Sesuai"
@@ -113,7 +145,7 @@ def rkap_dashboard(t):
     for k,r in pairs.iterrows():
         fig.add_trace(go.Scatter(x=[r.Actual/1000,r.RKAP/1000],y=[k,k],mode="lines",line=dict(color=colors[r.Status],width=3),hoverinfo="skip",showlegend=False))
     for k,symbol,color in [("Actual","circle",NAVY),("RKAP","diamond-open",ORANGE)]:
-        fig.add_trace(go.Scatter(x=pairs[k]/1000,y=labels,mode="markers",name=k,marker=dict(symbol=symbol,size=13,color=color,line=dict(width=2,color=color)),customdata=pairs.Deviasi/1000,hovertemplate="%{y}<br>"+k+" Rp %{x:,.2f} M<br>Deviasi Rp %{customdata:+,.2f} M<extra></extra>"))
+        fig.add_trace(go.Scatter(x=pairs[k]/1000,y=labels,mode="markers",name=k,marker=dict(symbol=symbol,size=13,color=color,line=dict(width=2,color=color)),customdata=pairs.Deviasi/1000,hovertemplate="%{y}<br>"+k+" Rp %{x:,.2f} miliar<br>Deviasi Rp %{customdata:+,.2f} miliar<extra></extra>"))
     fig.update_yaxes(categoryorder="array",categoryarray=labels,autorange="reversed")
     fig.update_xaxes(title="Rp miliar",zeroline=True)
     show(fig,"Actual ↔ RKAP · jarak nominal terhadap target",max(350,52*len(pairs)+130))
@@ -123,13 +155,13 @@ def rkap_dashboard(t):
         f=go.Figure()
         for k,r in gap.iterrows():
             f.add_trace(go.Scatter(x=[0,r["Deviasi %"]],y=[k,k],mode="lines",line=dict(width=2,color=colors[r.Status]),hoverinfo="skip",showlegend=False))
-        f.add_trace(go.Scatter(x=gap["Deviasi %"],y=gap.index,mode="markers+text",marker=dict(size=12,color=[colors[s] for s in gap.Status],line=dict(width=1,color="white")),text=[f"{v:+.1f}%" for v in gap["Deviasi %"]],textposition=["middle right" if v>=0 else "middle left" for v in gap["Deviasi %"]],cliponaxis=False,customdata=gap.Status,hovertemplate="%{y}<br>Deviasi %{x:+.1f}%<br>%{customdata}<extra></extra>",showlegend=False))
+        f.add_trace(go.Scatter(x=gap["Deviasi %"],y=gap.index,mode="markers+text",marker=dict(size=12,color=[colors[s] for s in gap.Status],line=dict(width=1,color="white")),text=[f"{local_num(v,1,True)}%" for v in gap["Deviasi %"]],textposition=["middle right" if v>=0 else "middle left" for v in gap["Deviasi %"]],cliponaxis=False,customdata=gap.Status,hovertemplate="%{y}<br>Deviasi %{x:+.1f}%<br>%{customdata}<extra></extra>",showlegend=False))
         f.add_vline(x=0,line_color="#94A3B8",line_dash="dot")
         lim=max(10,float(gap["Deviasi %"].abs().max())*1.22)
-        f.update_xaxes(range=[-lim,lim],title="Deviasi aktual − RKAP (% dari |RKAP|)")
+        f.update_xaxes(range=[-lim,lim],title="Deviasi aktual − RKAP (% dari RKAP positif)")
         f.update_yaxes(categoryorder="array",categoryarray=list(gap.index),autorange="reversed")
         show(f,"Deviation map · arah dan besarnya selisih",max(350,52*len(gap)+120))
-    st.caption("Hijau = favorable nominal, merah = unfavorable, biru = sesuai. Untuk COGS dan OPEX, biaya lebih rendah dinilai favorable nominal; belum mempertimbangkan volume atau kualitas. Rasio tidak ditampilkan jika RKAP nol.")
+    st.caption("Hijau = favorable nominal, merah = unfavorable, biru = sesuai. Untuk COGS dan OPEX, biaya lebih rendah dinilai favorable nominal; belum mempertimbangkan volume atau kualitas. Deviasi % tidak dihitung jika RKAP nol atau negatif.")
 @safe_visual
 def financial_trajectory(a):
     d=a[["Revenue","Gross Profit Margin"]].apply(pd.to_numeric,errors="coerce").dropna().copy()
@@ -138,8 +170,8 @@ def financial_trajectory(a):
     d["Periode"]=[period(y) for y in d.index]
     fy=d[d.index!=2026];ytd=d[d.index==2026]
     f=go.Figure()
-    if not fy.empty:f.add_trace(go.Scatter(x=fy["Revenue Rp miliar"],y=fy["Gross Profit Margin"],mode="lines+markers+text",name="FY aktual",text=fy.Periode,textposition="top center",line=dict(color=NAVY,width=2,shape="linear"),marker=dict(size=11,color=NAVY),hovertemplate="%{text}<br>Revenue Rp %{x:.2f} M<br>GM %{y:.2f}%<extra></extra>"))
-    if not ytd.empty:f.add_trace(go.Scatter(x=ytd["Revenue Rp miliar"],y=ytd["Gross Profit Margin"],mode="markers+text",name="YTD Jan–Okt",text=ytd.Periode,textposition="bottom center",marker=dict(size=15,color=ORANGE,symbol="diamond",line=dict(color="white",width=1)),hovertemplate="%{text}<br>Revenue Rp %{x:.2f} M<br>GM %{y:.2f}%<extra></extra>"))
+    if not fy.empty:f.add_trace(go.Scatter(x=fy["Revenue Rp miliar"],y=fy["Gross Profit Margin"],mode="lines+markers+text",name="FY aktual",text=fy.Periode,textposition="top center",line=dict(color=NAVY,width=2,shape="linear"),marker=dict(size=11,color=NAVY),hovertemplate="%{text}<br>Revenue Rp %{x:.2f} miliar<br>GM %{y:.2f}%<extra></extra>"))
+    if not ytd.empty:f.add_trace(go.Scatter(x=ytd["Revenue Rp miliar"],y=ytd["Gross Profit Margin"],mode="markers+text",name="YTD Jan–Okt",text=ytd.Periode,textposition="bottom center",marker=dict(size=15,color=ORANGE,symbol="diamond",line=dict(color="white",width=1)),hovertemplate="%{text}<br>Revenue Rp %{x:.2f} miliar<br>GM %{y:.2f}%<extra></extra>"))
     f.update_xaxes(title="Revenue (Rp miliar)",rangemode="tozero")
     f.update_yaxes(title="Gross Profit Margin (%)")
     show(f,"Profitability trajectory · revenue vs gross margin",370)
@@ -150,7 +182,7 @@ def cash_bridge(row):
     values=[pd.to_numeric(row.get(k),errors="coerce") for k in keys]
     if not all(math.isfinite(v) for v in values):
         st.info("Cash flow bridge belum tersedia: lengkapi kas awal dan seluruh komponen arus kas, termasuk nol yang memang nihil.");return
-    f=go.Figure(go.Waterfall(x=["Kas awal","Operasi","Investasi","Pendanaan","Kurs / lainnya","Kas akhir hitung"],y=[v/1000 for v in values],measure=["absolute"]+["relative"]*4+["total"],text=[f"{v/1000:+.2f}" for v in values],textposition="outside",increasing={"marker":{"color":FAVOR}},decreasing={"marker":{"color":UNFAVOR}},totals={"marker":{"color":NAVY}}))
+    f=go.Figure(go.Waterfall(x=["Kas awal","Operasi","Investasi","Pendanaan","Kurs / lainnya","Kas akhir hitung"],y=[v/1000 for v in values],measure=["absolute"]+["relative"]*4+["total"],text=[local_num(v/1000,signed=(0<i<len(values)-1)) for i,v in enumerate(values)],textposition="outside",increasing={"marker":{"color":FAVOR}},decreasing={"marker":{"color":UNFAVOR}},totals={"marker":{"color":NAVY}}))
     f.update_yaxes(title="Rp miliar")
     show(f,"Cash bridge · perubahan kas selama periode",420)
     st.caption("Kas akhir hitung merupakan rekonsiliasi arus kas, bukan pengganti saldo akhir neraca.")
@@ -160,7 +192,7 @@ def scenario_position(t):
     if d.empty: st.info("Peta skenario memerlukan revenue, net profit dan net margin yang terhitung.");return
     f=go.Figure()
     for i,(name,r) in enumerate(d.iterrows()):
-        f.add_trace(go.Scatter(x=[r.Revenue/1000],y=[r["Net Profit"]/1000],mode="markers+text",text=[f"{name}<br>{r['Net margin %']:.1f}% margin"],textposition="top center",marker=dict(size=18,color=PALETTE[i%len(PALETTE)],symbol="diamond" if i==1 else "circle",line=dict(color="white",width=1)),name=str(name),showlegend=False,hovertemplate="%{text}<br>Revenue Rp %{x:,.2f} M<br>Net Profit Rp %{y:,.2f} M<extra></extra>"))
+        f.add_trace(go.Scatter(x=[r.Revenue/1000],y=[r["Net Profit"]/1000],mode="markers+text",text=[f"{name}<br>{r['Net margin %']:.1f}% margin"],textposition="top center",marker=dict(size=18,color=PALETTE[i%len(PALETTE)],symbol="diamond" if i==1 else "circle",line=dict(color="white",width=1)),name=str(name),showlegend=False,hovertemplate="%{text}<br>Revenue Rp %{x:,.2f} miliar<br>Net Profit Rp %{y:,.2f} miliar<extra></extra>"))
     f.add_hline(y=0,line_color="#94A3B8",line_dash="dot")
     f.update_xaxes(title="Revenue (Rp miliar)");f.update_yaxes(title="Net Profit (Rp miliar)")
     show(f,"Scenario positioning · skala bisnis vs hasil laba",400)
@@ -176,7 +208,7 @@ BU_MATRIX_COLORS={
 def bu_growth_matrix(d):
     valid=d.dropna(subset=["Pencapaian %","Pertumbuhan %"])
     if valid.empty:
-        st.info("Matrix belum dapat diplot: butuh RKAP positif dan pertumbuhan terhadap periode setara. Analisa dan rekomendasi kelengkapan data tersedia di bawah.")
+        st.info("Matrix belum dapat diplot: butuh RKAP positif dan pertumbuhan terhadap periode setara. Periksa tabel untuk data yang tersedia.")
         return
     xx=valid["Pertumbuhan %"];yy=valid["Pencapaian %"]
     xmin=min(-15,float(xx.min())-max(8,abs(float(xx.min()))*.15))
@@ -195,52 +227,39 @@ def bu_growth_matrix(d):
         status=r["Klasifikasi"]
         f.add_trace(go.Scatter(x=[r["Pertumbuhan %"]],y=[r["Pencapaian %"]],name=str(bu),mode="markers+text",
             marker=dict(size=19,color=BU_MATRIX_COLORS.get(status,NAVY),line=dict(width=2,color="white")),
-            text=[str(bu)],textposition="top center",cliponaxis=False,
+            text=[f"{bu}<br>{local_num(r['Pencapaian %'])}% | {local_num(r['Pertumbuhan %'],signed=True)}%"],textposition="top center",cliponaxis=False,showlegend=False,
             customdata=[[status,r["Revenue"]/1000,r["RKAP"]/1000]],
-            hovertemplate="<b>%{text}</b><br>Growth %{x:+.2f}%<br>Achievement %{y:.2f}%<br>Revenue Rp %{customdata[1]:.2f} M<br>RKAP Rp %{customdata[2]:.2f} M<br>%{customdata[0]}<extra></extra>"))
+            hovertemplate="<b>%{text}</b><br>Growth %{x:+.2f}%<br>Achievement %{y:.2f}%<br>Revenue Rp %{customdata[1]:.2f} miliar<br>RKAP Rp %{customdata[2]:.2f} miliar<br>%{customdata[0]}<extra></extra>"))
     f.update_xaxes(title="Pertumbuhan revenue vs FY pembanding (%)",range=[xmin,xmax])
     f.update_yaxes(title="Pencapaian RKAP (%)",range=[ymin,ymax])
     show(f,"RKAP Achievement vs Revenue Growth Matrix",460)
-    st.caption("Batas vertikal 0% = revenue stabil; batas horizontal 100% = RKAP tercapai. Area hijau: target tercapai & revenue tidak turun; oranye: target tercapai & revenue turun; biru: target belum tercapai & revenue tidak turun; merah: keduanya turun/belum tercapai.")
+    st.caption("Label titik: pencapaian | pertumbuhan. Batas vertikal 0% = revenue stabil; batas horizontal 100% = RKAP tercapai. Area hijau: target tercapai & revenue tidak turun; oranye: target tercapai & revenue turun; biru: target belum tercapai & revenue tidak turun; merah: keduanya turun/belum tercapai.")
     if len(valid)<len(d):
-        st.caption("BU tanpa data setara tidak diplot; tetap tercantum pada analisa di bawah.")
-def bu_strategy_cards(d,current,previous):
-    st.markdown("#### Analisa & rekomendasi strategis per BU")
-    if current==2026:
-        st.caption("Aktual Jan–Okt 2026 · RKAP YTD resmi jika tersedia. Pertumbuhan terhadap FY dikecualikan.")
-    elif previous is not None:
-        st.caption(f"Perubahan aktual dan target terhadap FY {previous}; pencapaian terhadap RKAP FY {current}.")
+        st.caption("BU tanpa data setara tidak diplot; tetap tercantum pada tabel klasifikasi.")
+def bu_classification(d,current,previous):
+    st.markdown("#### Posisi masing-masing business unit")
+    t=d[["Klasifikasi","Perubahan RKAP %"]].copy()
+    t["Perubahan RKAP %"]=t["Perubahan RKAP %"].map(lambda n:local_num(n,signed=True)+"%" if math.isfinite(n) else "—")
+    if previous is not None and current!=2026:
+        t=t.rename(columns={"Perubahan RKAP %":f"Perubahan target vs {previous}"})
     else:
-        st.caption("Pilih tahun pembanding FY yang setara untuk klasifikasi lengkap.")
-    cols=st.columns(len(d))
-    for col,(bu,r) in zip(cols,d.iterrows()):
-        with col:
-            st.markdown(f"**{bu}**")
-            ach=r["Pencapaian %"];growth=r["Pertumbuhan %"]
-            st.metric("Pencapaian RKAP",f"{ach:.2f}%" if math.isfinite(ach) else "—")
-            st.metric("Perubahan revenue",f"{growth:+.2f}%" if math.isfinite(growth) else "—")
-            status=r["Klasifikasi"]
-            if status=="Growth & target tercapai":st.success(status)
-            elif status=="Data / periode belum setara":st.info(status)
-            elif status=="Revenue menurun, target belum tercapai":st.error(status)
-            else:st.warning(status)
-            st.write(r["Analisa"])
-            st.markdown("**Rekomendasi**")
-            st.write(r["Rekomendasi"])
-    st.caption("Rekomendasi berdasarkan aturan pencapaian dan pertumbuhan revenue, bukan penilaian profitabilitas atau bukti penyebab. Keputusan akhir perlu verifikasi Finance, Commercial, dan Operations.")
+        t=t.drop(columns=["Perubahan RKAP %"])
+    st.dataframe(t,use_container_width=True)
+    st.caption("Klasifikasi berdasarkan pencapaian RKAP dan pertumbuhan revenue; bukan profitabilitas. Perubahan target membantu membedakan capaian dari perubahan skala anggaran.")
 @safe_visual
 def progress(label,value,denominator):
     if not (math.isfinite(value) and math.isfinite(denominator) and denominator>0):
         st.caption(f"{label}: data belum tersedia / target tidak positif.");return
     ratio=value/denominator
-    st.progress(float(min(1,max(0,ratio))),text=f"{label}: {ratio*100:.1f}%")
+    st.progress(float(min(1,max(0,ratio))),text=f"{label}: {local_num(ratio*100,1)}%")
+    if ratio>1: st.caption("Batang penuh = 100%; nilai aktual melebihi target.")
 @safe_visual
 def scatter_hc(h):
     d=h[["MCR %","RPE"]].dropna().copy()
     if d.empty: st.info("Scatter SDM memerlukan HC, biaya SDM, dan revenue sesuai periode.");return
-    d["RPE Rp miliar"]=d.RPE/1000; d["Periode"]=[period(y) for y in d.index]
+    d["RPE Rp juta/orang"]=d.RPE; d["Periode"]=[period(y) for y in d.index]
     d["Basis"]=["YTD" if str(y)=="2026" else "FY" for y in d.index]
-    f=px.scatter(d,x="MCR %",y="RPE Rp miliar",text="Periode",color="Basis",color_discrete_map={"FY":NAVY,"YTD":ORANGE},hover_name="Periode")
+    f=px.scatter(d,x="MCR %",y="RPE Rp juta/orang",text="Periode",color="Basis",color_discrete_map={"FY":NAVY,"YTD":ORANGE},hover_name="Periode")
     f.update_traces(marker_size=13,textposition="top center");show(f,"MCR vs RPE per periode",385)
 BU_COLORS={"NETCO":NAVY,"OMG":"#BC650B","ITSOL":TEAL}
 def _treemap(ids,labels,parents,values,colors,amounts,details,title):
@@ -254,22 +273,19 @@ def _treemap(ids,labels,parents,values,colors,amounts,details,title):
 @safe_visual
 def bu_treemap(revenues,consolidated=None):
     rev=pd.to_numeric(revenues,errors="coerce")
-    valid=rev[rev.map(lambda n: math.isfinite(n) and n>0)]
-    if valid.empty:
-        st.info("Treemap BU belum tersedia: isi revenue positif per BU pada FINANCIAL.");return
+    if consolidated is None or not contribution_valid(rev,consolidated):
+        st.info("Treemap kontribusi belum ditampilkan: revenue seluruh BU harus tersedia, nonnegatif, dan rekonsiliasi dengan revenue konsolidasi.")
+        return
+    valid=rev[rev>0]
     total=float(valid.sum())
     ids=["total"]+[f"bu:{name}" for name in valid.index]
-    labels=["Total BU terinput"]+[str(name) for name in valid.index]
+    labels=["Revenue konsolidasi"]+[str(name) for name in valid.index]
     values=[total]+valid.tolist()
     colors=[NAVY]+[BU_COLORS.get(name,TEAL) for name in valid.index]
-    amounts=[f"Rp {n/1000:,.2f} M" for n in values]
-    details=["100% revenue tampil"]+[f"{n/total:.1%} revenue tampil" for n in valid]
+    amounts=[f"Rp {local_num(n/1000)} miliar" for n in values]
+    details=["100%"]+[f"{local_num(n/consolidated*100)}%" for n in valid]
     _treemap(ids,labels,[""]+["total"]*len(valid),values,colors,amounts,details,"Treemap · kontribusi revenue business unit")
-    excluded=[str(k) for k,n in rev.items() if not math.isfinite(n) or n<=0]
-    if excluded: st.caption("BU tanpa revenue positif tidak memiliki luas kotak: "+", ".join(excluded)+". Persentase berdasarkan BU yang ditampilkan.")
-    else: st.caption("Luas kotak = porsi revenue BU yang ditampilkan; warna membedakan business unit.")
-    if consolidated is not None and math.isfinite(consolidated) and abs(total-consolidated)>1:
-        st.warning("Revenue BU yang ditampilkan belum sama dengan konsolidasi. Periksa kelengkapan/alokasi data sebelum menyimpulkan kontribusi.")
+    st.caption("Luas kotak dan persentase = kontribusi terhadap revenue konsolidasi. BU dengan revenue nol tetap ada pada tabel.")
 @safe_visual
 def project_matrix(p):
     if p.empty:
@@ -282,19 +298,19 @@ def project_matrix(p):
         st.info("Treemap proyek memerlukan revenue positif; nilai nol, negatif, dan kosong tidak memiliki luas kotak.");return
     total=float(d["Revenue (Rp juta)"].sum())
     ids=["total"]; labels=["Total proyek terinput"]; parents=[""]; values=[total];colors=[NAVY]
-    amounts=[f"Rp {total/1000:,.2f} M"];details=["100% revenue tampil"]
+    amounts=[f"Rp {local_num(total/1000)} miliar"];details=["100% revenue tampil"]
     for i,(bu,group) in enumerate(d.groupby("BU",sort=False)):
         buid=f"bu:{i}"; btotal=float(group["Revenue (Rp juta)"].sum())
         ids.append(buid);labels.append(str(bu));parents.append("total");values.append(btotal);colors.append(BU_COLORS.get(bu,NAVY))
-        amounts.append(f"Rp {btotal/1000:,.2f} M");details.append(f"{btotal/total:.1%} revenue tampil")
+        amounts.append(f"Rp {local_num(btotal/1000)} miliar");details.append(f"{local_num(btotal/total*100,1)}% revenue tampil")
         for j,(_,r) in enumerate(group.iterrows()):
             amount=float(r["Revenue (Rp juta)"]);m=float(r["Margin %"])
             ids.append(f"project:{i}:{j}");labels.append(str(r["Project ID"]));parents.append(buid);values.append(amount)
-            colors.append("#20866E" if math.isfinite(m) and m>0 else "#C43D47" if math.isfinite(m) and m<0 else "#64748B")
-            amounts.append(f"Rp {amount/1000:,.2f} M · {amount/total:.1%}")
-            details.append(f"Margin {m:.1f}%" if math.isfinite(m) else "Margin belum tersedia")
+            colors.append("#20866E" if math.isfinite(m) and m>0 else "#C43D47" if math.isfinite(m) and m<0 else "#AAB6C7" if math.isfinite(m) else "#64748B")
+            amounts.append(f"Rp {local_num(amount/1000)} miliar · {local_num(amount/total*100,1)}%")
+            details.append(f"Margin {local_num(m,1)}%" if math.isfinite(m) else "Margin belum tersedia")
     _treemap(ids,labels,parents,values,colors,amounts,details,"Profitability matrix · Treemap proyek per BU")
-    st.caption("Luas kotak = revenue proyek positif; hijau = margin positif, merah = negatif, abu-abu = nol/belum tersedia. Kotak BU menggunakan warna identitas unit. Persentase berdasarkan proyek yang ditampilkan, bukan revenue konsolidasi; klik BU untuk memperbesar.")
+    st.caption("Luas kotak = revenue proyek positif; hijau = margin positif, merah = negatif, abu-abu muda = margin nol, abu-abu gelap = margin belum tersedia. Kotak BU menggunakan warna identitas unit. Persentase berdasarkan proyek yang ditampilkan, bukan revenue konsolidasi; klik BU untuk memperbesar.")
     if len(d)<len(p): st.info(f"{len(p)-len(d)} proyek tidak memiliki revenue positif dan tetap tercatat pada tabel.")
 @safe_visual
 def heatmap(current,prior=None,labels=None):
@@ -309,9 +325,9 @@ def heatmap(current,prior=None,labels=None):
             r=f[f.Indikator==k]
             s=r.iloc[0].Status if not r.empty else "Data belum tersedia"
             v=r.iloc[0].Actual if not r.empty else float("nan")
-            srow.append(s);zrow.append(RISK.get(s,RISK["Data belum tersedia"])[1]);hrow.append(f"{s} · Aktual {v:.2f}" if math.isfinite(v) else s)
+            srow.append(s);zrow.append(RISK.get(s,RISK["Data belum tersedia"])[1]);hrow.append(f"{s} · Aktual {local_num(v)}" if math.isfinite(v) else s)
         statuses.append(srow);z.append(zrow);hover.append(hrow)
-    colors=["#D9E1EB","#20866E","#F1AC45","#C43D47"]
+    colors=["#E2E8F0","#A9DDCA","#F9D699","#F4B4B9"]
     scale=[]
     for i,c in enumerate(colors): scale.extend([[i/4,c],[(i+1)/4,c]])
     f=go.Figure(go.Heatmap(z=z,x=labels,y=inds,zmin=-.5,zmax=3.5,colorscale=scale,showscale=False,text=statuses,texttemplate="%{text}",textfont=dict(color="#14233A",size=11),customdata=hover,hovertemplate="%{y}<br>%{x}: %{customdata}<extra></extra>",xgap=5,ygap=4))
