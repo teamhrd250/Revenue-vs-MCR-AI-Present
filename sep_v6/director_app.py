@@ -19,10 +19,10 @@ st.title("Director Performance")
 st.write("Kinerja tahunan • pencapaian RKAP • keputusan strategis | V6.1")
 with st.sidebar:
     st.header("Data & periode")
-    file=st.file_uploader("Upload Excel Director Performance",type=["xlsx"])
+    file=st.file_uploader("Upload Excel SEP V6.1 / Director Performance",type=["xlsx"])
     st.caption("Data dibaca untuk sesi ini; tidak ditulis ke repository atau database.")
 if not file:
-    st.info("Upload file Director Performance 2023 - 2025 v3.xlsx untuk memulai presentasi.")
+    st.info("Upload SEP_V6_1_Complete_Input_Template.xlsx (satu file untuk semua menu), atau Director Performance versi lama.")
     st.markdown("### Agenda management review")
     st.write("Executive overview · Income statement · Actual vs RKAP · Business portfolio · Financial health · Profit bridge · Outlook & scenario · SDM & productivity · BU & project profitability · Cash flow · Early warning system · RKAP 2027 · Strategic recommendation · Management action plan · Data audit")
     st.stop()
@@ -31,7 +31,11 @@ try:
 except Exception as e:
     st.error(f"Excel tidak dapat dibaca: {e}")
     st.stop()
-templates=strategy.prepare(a,forecast,hashlib.sha256(file.getvalue()).hexdigest())
+try:
+    templates=strategy.prepare(a,forecast,hashlib.sha256(file.getvalue()).hexdigest(),file.getvalue())
+except Exception as e:
+    st.error(f"Input tambahan tidak dapat dibaca: {e}")
+    st.stop()
 presentation=st.toggle("Mode presentasi",key="director_presentation")
 if presentation:
     st.markdown("""<style>
@@ -165,7 +169,7 @@ elif menu=="Outlook & scenario":
 elif menu in strategy.MENU:
     strategy.render(menu,a,b,forecast,current,previous,templates,presentation)
 elif menu=="Data audit":
-    st.write("**Sumber:** Income Statement Analysis (laba rugi, segment, forecast); FS 2023-2025 (neraca); Audited vs RKAP (anggaran).")
+    st.write("**Sumber:** Template terpadu FINANCIAL/RKAP atau Director Performance (Income Statement Analysis, FS 2023-2025, Audited vs RKAP). Input tambahan dari sheet SDM, BU_COST, PROJECT, CASH_FLOW, EWS, RKAP_2027 dan ACTION_PLAN.")
     st.write("Nilai dibaca dari cached Excel. Rasio, perubahan dan profit bridge dihitung ulang. Nilai kosong tidak diganti nol. Rp juta dikonversi menjadi Rp miliar pada dashboard.")
     st.write("2020–2024 audited berdasarkan label; 2025 in-house, 2026 forecast. Klasifikasi unit dan biaya historis dapat berbeda.")
     for n in notes: st.warning(n)
