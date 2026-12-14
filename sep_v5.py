@@ -1,9 +1,10 @@
 """Streamlit entry point for SEP V5. Existing app.py stays unchanged."""
+import hashlib
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from sep_v5_core import load_excel, workbook_bytes, metrics, COST
+from sep_v5_core import load_excel, workbook_bytes, metrics, COST, MANUAL_HC_DEPT, with_headcount_overrides
 
 st.set_page_config(page_title="Starcom | SEP V5",page_icon="📊",layout="wide")
 st.title("Starcom Executive Platform")
@@ -31,7 +32,7 @@ except Exception as e:
     st.stop()
 if legacy:
     st.warning("File V4 dimigrasikan dari sheet tahunan. Headcount dan detail proyek belum dianggap terverifikasi; monthly, capacity dan detail historis lain tetap berada di file V4 asli.")
-    st.download_button("Unduh hasil konversi 5 sheet",workbook_bytes(sheets),"SEP_V5_Simple_Template.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
 with st.sidebar:
     mode=st.radio("Basis analisis",["Actual","YTD Comparable","Annual Projection"],index=0)
     target_dict={}
@@ -46,10 +47,41 @@ with st.sidebar:
     target_gm=st.number_input("Gross margin minimum (%)",0.0,100.0,float(np.clip(target_dict.get("Gross_Margin_Min",target_dict.get("Gross_Margin_Healthy_Min",.20))*100,0,100)),step=1.,disabled=not use_targets)/100
     st.caption("Target adalah kebijakan perusahaan, bukan benchmark industri. Nilai awal dapat diedit.")
     revenue_goal=st.number_input("Target revenue tahunan (Rp)",min_value=0.,value=max(0.,target_dict.get("Revenue_Target",0.)),step=100000000.,disabled=not use_targets)
-d=metrics(sheets,mode)
-years=d["Year"].astype(int).tolist()
+source_metrics=metrics(sheets)
+years=source_metrics["Year"].astype(int).tolist()
+file_id=hashlib.sha256(uploaded.getvalue()).hexdigest()[:16]
+state_key="hc_overrides_"+file_id
+if state_key not in st.session_state:
+    st.session_state[state_key]={}
+overrides=st.session_state[state_key]
 with st.sidebar:
-    year=st.selectbox("Tahun analisis",years,index=len(years)-1)
+    year=st.selectbox("Tahun analisis",years,index=len(years)-1,key="year_"+file_id)
+    st.subheader("Headcount manual")
+    src=source_metrics.loc[source_metrics.Year.eq(year)].iloc[0]
+    source_hc=0.0 if pd.isna(src.Headcount) else float(src.Headcount)
+    saved_hc,saved_actual=overrides.get(year,(source_hc,bool(src.HC_Verified)))
+    num_key=f"hc_value_{file_id}_{year}"
+    actual_key=f"hc_actual_{file_id}_{year}"
+    with st.form(f"hc_form_{file_id}_{year}"):
+        new_hc=st.number_input(f"Rata-rata headcount {year}",min_value=0.0,value=saved_hc,step=1.0,format="%.2f",key=num_key)
+        verified=st.checkbox("Saya konfirmasi angka aktual",value=saved_actual,key=actual_key)
+        apply=st.form_submit_button("Terapkan headcount")
+    if apply:
+        if new_hc>0:
+            overrides[year]=(new_hc,verified)
+            st.success("Headcount diterapkan untuk tahun "+str(year))
+        else:
+            st.error("Masukkan headcount lebih dari 0.")
+    def reset_hc():
+        overrides.pop(year,None)
+        st.session_state.pop(num_key,None)
+        st.session_state.pop(actual_key,None)
+    st.button("Gunakan kembali angka Excel",key=f"reset_hc_{file_id}_{year}",on_click=reset_hc,disabled=year not in overrides)
+    st.caption("Masukkan rata-rata karyawan selama periode closing. Total manual menggantikan jumlah departemen, tanpa menghapus detail. Unduh Excel untuk menyimpan perubahan.")
+sheets=with_headcount_overrides(sheets,overrides)
+if legacy:
+    st.download_button("Unduh hasil konversi 5 sheet",workbook_bytes(sheets),"SEP_V5_Simple_Template.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+d=metrics(sheets,mode)
 x=d.loc[d.Year.eq(year)].iloc[0]
 actual=metrics(sheets).loc[lambda a:a.Year.eq(year)].iloc[0]
 months=int(actual["Months_Closed"])
@@ -62,15 +94,19 @@ elif len(set(d.Months_Closed))>1:
     st.info("Actual menampilkan periode closing masing-masing tahun. YoY tidak dihitung bila periode berbeda.")
 if pd.isna(x.Manpower_Cost):
     st.warning("Manpower cost belum tersedia; MCR tidak dihitung.")
-if not x.HC_Verified:
-    st.warning("Headcount belum terverifikasi; RPE, cost per HC dan rekomendasi jumlah personel dinonaktifkan.")
+if x.HC_Status=="Belum tersedia":
+    st.warning("Headcount belum tersedia atau nol. Isi headcount positif di sidebar agar RPE dapat dihitung.")
+elif not x.HC_Verified:
+    st.warning("RPE dan biaya per karyawan menggunakan estimasi headcount (belum terverifikasi). Jika data departemen tidak lengkap, headcount bisa terlalu rendah sehingga RPE terlihat terlalu tinggi.")
+if x.HC_Manual:
+    st.caption("Headcount perusahaan berasal dari input total manual; tidak dijumlahkan lagi dengan departemen.")
 a,b,c=st.columns(3)
 a.metric("Revenue",money(x.Revenue)); b.metric("COGS",money(x.COGS)); c.metric("Gross profit",money(x.Gross_Profit))
 a,b,c=st.columns(3)
 a.metric("Gross margin",pct(x.Gross_Margin)); b.metric("Manpower cost",money(x.Manpower_Cost)); c.metric("MCR",pct(x.MCR))
 a,b,c=st.columns(3)
-a.metric("Headcount aktual" if x.HC_Verified else "Headcount (belum terverifikasi)",num(x.Headcount))
-b.metric("Revenue per employee",money(x.RPE)); c.metric("Cost per employee",money(x.Cost_per_HC))
+a.metric("Headcount ("+x.HC_Status+")",num(x.Headcount))
+b.metric("RPE ("+x.HC_Status+")",money(x.RPE)); c.metric("Cost per employee ("+x.HC_Status+")",money(x.Cost_per_HC))
 tabs=st.tabs(["Executive Summary","Revenue & MCR","Workforce","Project","Scenario & Decision","Data"])
 with tabs[0]:
     st.subheader("Ringkasan untuk manajemen")
@@ -92,11 +128,14 @@ with tabs[1]:
     st.plotly_chart(f,use_container_width=True)
     st.dataframe(d[["Year","Period","Revenue","COGS","Gross_Profit","Gross_Margin","Manpower_Cost","MCR","Revenue_YoY","Manpower_Cost_YoY"]],hide_index=True,use_container_width=True)
 with tabs[2]:
-    st.plotly_chart(px.line(d,x="Year",y=["RPE","Cost_per_HC"],markers=True,title="Produktivitas (headcount terverifikasi saja)"),use_container_width=True)
+    trend=d.melt(id_vars=["Year","HC_Status"],value_vars=["RPE","Cost_per_HC"],var_name="Indikator",value_name="Rupiah")
+    st.plotly_chart(px.line(trend,x="Year",y="Rupiah",color="Indikator",markers=True,hover_data=["HC_Status"],title="Tren RPE & biaya per karyawan"),use_container_width=True)
+    st.dataframe(d[["Year","Headcount","HC_Status","RPE","Cost_per_HC","RPE_YoY"]],hide_index=True,use_container_width=True)
+    st.caption("Status Aktual/Estimasi mengikuti headcount; mode YTD Comparable dan Annual Projection tetap merupakan proksi atau proyeksi.")
     p=sheets["MANPOWER_COST"].loc[lambda a:a.Year.eq(year)].copy()
     p["Total"]=p[COST].sum(axis=1)
-    h=sheets["HEADCOUNT"].loc[lambda a:a.Year.eq(year),["Department","Average_HC","Status"]]
-    st.caption("Detail departemen memakai nilai input asli, tidak diproyeksikan. Payroll agregat proyek/G&A tidak dialokasikan otomatis.")
+    h=sheets["HEADCOUNT"].loc[lambda a:a.Year.eq(year) & a.Department.ne(MANUAL_HC_DEPT),["Department","Average_HC","Status"]]
+    st.caption("Detail departemen memakai nilai input asli, tidak diproyeksikan. Total manual tidak dialokasikan ke departemen. Payroll agregat proyek/G&A tidak dialokasikan otomatis.")
     st.dataframe(p[["Department",*COST,"Total"]].merge(h,on="Department",how="outer"),hide_index=True,use_container_width=True)
     if len(p): st.plotly_chart(px.bar(p,x="Department",y="Total",title="Manpower cost aktual per departemen"),use_container_width=True)
 with tabs[3]:
@@ -122,6 +161,6 @@ with tabs[4]:
     if use_targets and pd.notna(ac): st.write("Revenue minimum untuk target MCR: "+money(ac/target_mcr))
     st.caption("Simulasi matematis, bukan rekomendasi hiring. Pertimbangkan workload, SLA, skill dan cash flow.")
 with tabs[5]:
-    st.download_button("Unduh data input 5 sheet",workbook_bytes(sheets),"SEP_V5_Simple_Template.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    st.download_button("Unduh Excel 5 sheet (termasuk headcount manual)",workbook_bytes(sheets),"SEP_V5_Simple_Template.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     for name,frame in sheets.items():
         with st.expander(name): st.dataframe(frame,hide_index=True,use_container_width=True)
