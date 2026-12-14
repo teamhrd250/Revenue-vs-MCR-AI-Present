@@ -25,7 +25,7 @@ with brand:
     st.image(viz.LOGO,width=205)
 with heading:
     st.title("Director Performance")
-    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.0")
+    st.caption("PT STARCOM SOLUSINDO · STRATEGIC EXECUTIVE PRESENTATION | V7.1")
 st.caption("Confidential · Internal Management Only")
 with st.sidebar:
     st.header("Data & periode")
@@ -208,6 +208,7 @@ elif menu=="Business portfolio":
     v.index=v.index.map(period_label); v.index.name="Year"
     fig=px.bar(v,barmode="stack",labels={"value":"Rp miliar","Year":"Tahun","variable":"Business unit"},color_discrete_sequence=viz.PALETTE)
     viz.show(fig)
+    viz.bu_treemap(x[SEGMENTS],x.Revenue)
     t=pd.DataFrame({"Revenue":x[SEGMENTS],"RKAP":plan[SEGMENTS]})
     t["Kontribusi %"]=100*t.Revenue.astype(float)/x.Revenue
     t["Pencapaian %"]=100*t.Revenue.astype(float)/t.RKAP.astype(float).replace(0,float("nan"))
